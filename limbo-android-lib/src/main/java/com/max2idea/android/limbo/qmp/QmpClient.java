@@ -204,39 +204,61 @@ public class QmpClient {
 		return stringBuilder.toString();
 	}
 
-	public static String getMigrateCommand(boolean block, boolean inc, String uri) {
-		
-		// XXX: Detach should not be used via QMP according to docs
-		// return "{\"execute\":\"migrate\",\"arguments\":{\"detach\":" + detach
-		// + ",\"blk\":" + block + ",\"inc\":" + inc
-		// + ",\"uri\":\"" + uri + "\"},\"id\":\"limbo\"}";
-
-		// its better not to use block (full disk copy) cause its slow (though
-		// safer)
-		// see qmp-commands.hx for more info
-		return "{\"execute\":\"migrate\",\"arguments\":{\"blk\":" + block + ",\"inc\":" + inc + ",\"uri\":\"" + uri
-				+ "\"},\"id\":\"limbo\"}";
-	}
+    // The old getMigrateCommand(blk/inc) template is retired: QEMU 11 removed
+    // those arguments. Saving now uses VmStateManager's "migrate"/"file:" URI.
 
     public static String getChangeVncPasswdCommand(String passwd) {
-		return "{\"execute\": \"change\", \"arguments\": { \"device\": \"vnc\", \"target\": \"password\", \"arg\": \"" + passwd +"\" } }";
+        /* The old "change vnc password" command was removed in QEMU 6.0. */
+		return "{\"execute\": \"set_password\", \"arguments\": { \"protocol\": \"vnc\", \"password\": \""
+                + jsonEscape(passwd) + "\" } }";
+    }
+
+    public static String getQueryBlockCommand() {
+        return "{\"execute\": \"query-block\"}";
     }
 
     public static String getEjectDeviceCommand(String dev) {
         return "{ \"execute\": \"eject\", \"arguments\": { \"device\": \""+ dev +"\" } }";
     }
 
+    /**
+     * Swaps the medium of a removable drive.
+     *
+     * <p>The QMP command {@code change} was removed in QEMU 6.0, so the swap
+     * used to fail with CommandNotFound and the GUI looked dead while the HMP
+     * command (which maps onto this very QMP command internally) still worked.
+     * {@code blockdev-change-medium} opens and closes the tray around the
+     * swap itself, so no separate eject is needed.</p>
+     */
     public static String getChangeDeviceCommand(String dev, String value) {
-        return "{ \"execute\": \"change\", \"arguments\": { \"device\": \""+dev+"\", \"target\": \"" + value + "\" } }";
+        return "{ \"execute\": \"blockdev-change-medium\", \"arguments\": { \"device\": \""
+                + jsonEscape(dev) + "\", \"filename\": \"" + jsonEscape(value) + "\" } }";
     }
 
-    public static String getQueryMigrationCommand() {
-		return "{ \"execute\": \"query-migrate\" }";
-	}
+    /** Escapes a value for the small hand-built JSON payloads used here. */
+    private static String jsonEscape(String value) {
+        if (value == null)
+            return "";
+        StringBuilder sb = new StringBuilder(value.length() + 8);
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"':  sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20)
+                        sb.append(String.format("\\u%04x", (int) c));
+                    else
+                        sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
 
-	public static String getStopVMCommand() {
-		return "{ \"execute\": \"stop\" }";
-	}
+    // getQueryMigrationCommand / getStopVMCommand (old fd: save chain) retired.
 
 	public static String getContinueVMCommand() {
 		return "{ \"execute\": \"cont\" }";

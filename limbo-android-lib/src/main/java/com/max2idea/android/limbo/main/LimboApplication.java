@@ -27,7 +27,9 @@ import android.os.Build;
 import android.os.Environment;
 import android.util.Log;
 
+import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.files.FileUtils;
+import com.max2idea.android.limbo.log.Logger;
 import com.max2idea.android.limbo.machine.Dispatcher;
 import com.max2idea.android.limbo.machine.FavOpenHelper;
 import com.max2idea.android.limbo.machine.MachineOpenHelper;
@@ -56,7 +58,11 @@ public class LimboApplication extends Application {
 
     public static void setupEnv(Context context) {
         try {
-            PackageInfo packageInfo = context.getPackageManager().getPackageInfo(context.getClass().getPackage().getName(),
+            // NOTE: use the real application id, not the java package of the caller:
+            // the x86/arm frontends live in com.limbo.emu.main.* while the installed
+            // package is com.limbo.emu.main.<arch>, so getPackage() would throw
+            // NameNotFoundException and leave both version strings null.
+            PackageInfo packageInfo = context.getPackageManager().getPackageInfo(context.getPackageName(),
                     PackageManager.GET_META_DATA);
             limboVersion = packageInfo.versionCode;
             limboVersionString = packageInfo.versionName;
@@ -72,14 +78,14 @@ public class LimboApplication extends Application {
             Log.d(TAG, "Qemu Version Number: " + qemuVersion);
         } catch (Exception e) {
             e.printStackTrace();
-            ToastUtils.toastShort(context, "Could not load version information: " + e);
+            ToastUtils.toastShort(context, context.getString(R.string.couldNotLoadVersionInfo) + e);
         }
     }
 
     public static String getUserId(Context context) {
         String userid = "None";
         try {
-            ApplicationInfo appInfo = context.getPackageManager().getApplicationInfo(context.getClass().getPackage().getName(),
+            ApplicationInfo appInfo = context.getPackageManager().getApplicationInfo(context.getPackageName(),
                     PackageManager.GET_META_DATA);
             userid = appInfo.uid + "";
         } catch (PackageManager.NameNotFoundException e) {
@@ -178,6 +184,9 @@ public class LimboApplication extends Application {
         MachineOpenHelper.initialize(this);
         FavOpenHelper.initialize(this);
         setupFolders();
+        /* Nothing ever called this, so Config.logFilePath stayed null and both
+         * the logcat collector and View Log had nowhere to read or write. */
+        Logger.setupLogFile("/" + Config.destLogFilename);
     }
 
     private void setupFolders() {

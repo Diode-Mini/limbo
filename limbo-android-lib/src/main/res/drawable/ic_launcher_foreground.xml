@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Limbo mark: a display, matching the Adwaita 16x16 symbol grid. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="3.6"
+        android:scaleY="3.6"
+        android:translateX="25.2"
+        android:translateY="25.2">
+        <path
+            android:fillColor="#1C1C1E"
+            android:pathData="M3 0C1.339844 0 0 1.339844 0 3v7c0 1.660156 1.339844 3 3 3h10c1.660156 0 3-1.339844 3-3V3c0-1.660156-1.339844-3-3-3zm0 2h10c.554688 0 1 .445312 1 1v7c0 .554688-.445312 1-1 1H3c-.554688 0-1-.445312-1-1V3c0-.554688.445312-1 1-1m2 12c-1.105469 0-2 .894531-2 2h10c0-1.105469-.894531-2-2-2zm0 0" />
+    </group>
+</vector>

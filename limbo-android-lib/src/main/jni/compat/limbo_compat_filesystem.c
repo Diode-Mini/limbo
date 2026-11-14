@@ -18,32 +18,73 @@
 #include <errno.h>
 
 #if ENABLE_ASF
+/*
+ * A JNI call here can come from two different kinds of threads:
+ *
+ *  - a thread we attached ourselves (QEMU worker / IO threads), which must be
+ *    detached again before it exits;
+ *  - a thread that is already attached because it is running Java code
+ *    (MachineService's "LimboThread" calls JNI start() -> qemu_init() ->
+ *    qemu_open()). Detaching such a thread fatal-aborts ART with
+ *    "attempting to detach while still running code".
+ *
+ * So only detach what we attached ourselves.
+ */
+static JNIEnv *limbo_acquire_env(int *attached)
+{
+	JNIEnv *env = NULL;
+
+	*attached = 0;
+	if (jvm == NULL) {
+		LOGE("Jvm not initialized");
+		return NULL;
+	}
+	if ((*jvm)->GetEnv(jvm, (void **) &env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
+		return env;
+	}
+	if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK) {
+		LOGE("Could not get env");
+		return NULL;
+	}
+	*attached = 1;
+	return env;
+}
+
+static void limbo_release_env(int attached)
+{
+	if (attached && jvm != NULL) {
+		(*jvm)->DetachCurrentThread(jvm);
+	}
+}
+
 int close_fd(int fd) {
 
 	pthread_mutex_lock(&fd_lock);
 
 	JNIEnv *env;
 	jmethodID methodID;
-	jint jfd, jres;
+	jint jres;
 	int res = -1;
+	int attached;
 
-	if (jvm == NULL) {
-		LOGE("Jvm not initialized");
-		return -1;
-	}
-	jint rs = (*jvm)->AttachCurrentThread(jvm, &env, NULL);
-	if (rs != JNI_OK) {
-		LOGE("Could not get env");
+	env = limbo_acquire_env(&attached);
+	if (env == NULL) {
+		pthread_mutex_unlock(&fd_lock);
 		return -1;
 	}
 
 	jclass cls = (*env)->GetObjectClass(env, jobj);
 	methodID = (*env)->GetMethodID(env, cls, "close_fd", "(I)I");
-	jres = (jint)(*env)->CallIntMethod(env, jobj, methodID, fd);
+	if (methodID != NULL) {
+		jres = (jint)(*env)->CallIntMethod(env, jobj, methodID, fd);
+		res = (int) jres;
+	}
+	(*env)->DeleteLocalRef(env, cls);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+	}
 
-	res = (int) jres;
-
-	(*jvm)->DetachCurrentThread(jvm);
+	limbo_release_env(attached);
 	pthread_mutex_unlock(&fd_lock);
 	return res;
 
@@ -55,29 +96,32 @@ int get_fd(const char * filepath) {
 	JNIEnv *env;
 	jmethodID methodID;
 	jint jfd;
+	int attached;
 
 	//LOGI("get_fd: %s", filepath);
 
-	if (jvm == NULL) {
-		LOGE("Jvm not initialized");
-		return -1;
-	}
-	jint rs = (*jvm)->AttachCurrentThread(jvm, &env, NULL);
-	if (rs != JNI_OK) {
-		LOGE("Could not get env");
+	env = limbo_acquire_env(&attached);
+	if (env == NULL) {
+		pthread_mutex_unlock(&fd_lock);
 		return -1;
 	}
 	jstring jfilepath = (*env)->NewStringUTF(env, filepath);
 
 	jclass cls = (*env)->GetObjectClass(env, jobj);
 	methodID = (*env)->GetMethodID(env, cls, "get_fd", "(Ljava/lang/String;)I");
-	jfd = (jint)(*env)->CallIntMethod(env, jobj, methodID, jfilepath);
-
-	fd = (int) jfd;
+	if (methodID != NULL) {
+		jfd = (jint)(*env)->CallIntMethod(env, jobj, methodID, jfilepath);
+		fd = (int) jfd;
+	}
 
 	(*env)->DeleteLocalRef(env, jfilepath);
+	(*env)->DeleteLocalRef(env, cls);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+		fd = -1;
+	}
 
-	(*jvm)->DetachCurrentThread(jvm);
+	limbo_release_env(attached);
 	pthread_mutex_unlock(&fd_lock);
 	//LOGI("Opened file: %d, %s", fd, filepath);
 

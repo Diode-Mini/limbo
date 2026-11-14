@@ -124,6 +124,11 @@ public class MachineImporter {
                             case "CDROM":
                                 mach.setCdImagePath(machineAttr[i].replace("\"", ""));
                                 break;
+                            case "CDROM2":
+                                mach.setCd2ImagePath(machineAttr[i].replace("\"", ""));
+                                if (mach.getCd2ImagePath() != null)
+                                    mach.setEnableCD2(true);
+                                break;
                             case "FDA":
                                 mach.setFdaImagePath(machineAttr[i].replace("\"", ""));
                                 break;
@@ -149,14 +154,36 @@ public class MachineImporter {
                             case "CDROM_INTERFACE":
                                 mach.setCdInterface(machineAttr[i].replace("\"", ""));
                                 break;
+                            case "CDROM2_INTERFACE":
+                                mach.setCd2Interface(machineAttr[i].replace("\"", ""));
+                                break;
+                            case "USB_CONTROLLER":
+                                mach.setUsbController(machineAttr[i].replace("\"", ""));
+                                break;
+                            case "BIOS":
+                                mach.setBios(machineAttr[i].replace("\"", ""));
+                                break;
 
                             // Misc
                             case "VGA":
                                 mach.setVga(machineAttr[i].replace("\"", ""));
                                 break;
+                            case "VGA_MEMORY":
+                                try {
+                                    mach.setVgaMemory(Integer.parseInt(
+                                            machineAttr[i].replace("\"", "").trim()));
+                                } catch (NumberFormatException e) {
+                                    mach.setVgaMemory(0);
+                                }
+                                break;
                             case "SOUNDCARD":
                                 mach.setSoundCard(machineAttr[i].replace("\"", ""));
                                 break;
+                            case "MICROPHONE": {
+                                String mic = machineAttr[i].replace("\"", "").trim();
+                                mach.setMicrophone(mic.equals("1") || mic.equalsIgnoreCase("true"));
+                                break;
+                            }
                             case "NETCONFIG":
                                 mach.setNetwork(machineAttr[i].replace("\"", ""));
                                 break;
@@ -200,7 +227,10 @@ public class MachineImporter {
 
                             // Extra Params
                             case "EXTRA_PARAMS":
-                                mach.setExtraParams(machineAttr[i].replace("\"", ""));
+                                // Keep the quotes the user typed inside the value:
+                                // they tell VMExecutor which argv entry a space belongs
+                                // to.  Only the wrappers around the whole value are noise.
+                                mach.setExtraParams(stripOuterQuotes(machineAttr[i]));
                                 break;
 
                             // Peripherals
@@ -300,8 +330,26 @@ public class MachineImporter {
 
     }
 
-    public static ArrayList<Machine> importMachines(String importFilePath) {
-        ArrayList<Machine> machines = MachineImporter.getVMsFromFile(importFilePath);
+    /**
+     * Removes a single pair of quotes wrapped around the whole value, which is
+     * what some old .limbo files carry.  Inner quotes are kept on purpose.
+     */
+    private static String stripOuterQuotes(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() >= 2) {
+            char first = trimmed.charAt(0);
+            char last = trimmed.charAt(trimmed.length() - 1);
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                return trimmed.substring(1, trimmed.length() - 1);
+            }
+        }
+        return value;
+    }
+
+    public static ArrayList<Machine> importMachines(String importFilePath) {        ArrayList<Machine> machines = MachineImporter.getVMsFromFile(importFilePath);
         for (Machine machine : machines) {
             if (MachineOpenHelper.getInstance().getMachine(machine.getName()) != null) {
                 MachineOpenHelper.getInstance().deleteMachine(machine);

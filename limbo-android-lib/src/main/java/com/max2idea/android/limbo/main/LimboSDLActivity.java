@@ -63,6 +63,7 @@ import com.max2idea.android.limbo.machine.Machine;
 import com.max2idea.android.limbo.machine.MachineAction;
 import com.max2idea.android.limbo.machine.MachineController;
 import com.max2idea.android.limbo.machine.MachineProperty;
+import com.max2idea.android.limbo.qmp.HmpShell;
 import com.max2idea.android.limbo.screen.ScreenUtils;
 import com.max2idea.android.limbo.toast.ToastUtils;
 
@@ -85,7 +86,6 @@ public class LimboSDLActivity extends SDLActivity
 
     public static boolean toggleKeyboardFlag = true;
     public static boolean isResizing = false;
-    public static boolean pendingPause;
     public static boolean pendingStop;
     private static boolean machineRunning;
 
@@ -98,10 +98,11 @@ public class LimboSDLActivity extends SDLActivity
     // store state
     private AudioTrack audioTrack;
     private AudioRecord mAudioRecord;
-    private boolean monitorMode = false;
+    private MonitorDialog monitorDialog;
+    private HmpShell hmpShell;
     private KeyMapManager mKeyMapManager;
     private ViewListener viewListener;
-    private boolean quit = false;
+    private volatile boolean quit = false;
     private View mGap;
     private boolean resettingLayout;
 
@@ -124,6 +125,11 @@ public class LimboSDLActivity extends SDLActivity
             ab.setTitle(R.string.app_name);
             if (!LimboSettingsManager.getAlwaysShowMenuToolbar(this)) {
                 ab.hide();
+                // ActionBar.hide() only flips the visibility of the Toolbar view
+                // and appcompat can re-show it during the decor setup; make sure
+                // the very first layout already excludes it, otherwise the SDL
+                // surface is a toolbar shorter than the screen.
+                tb.setVisibility(View.GONE);
             }
         }
     }
@@ -176,10 +182,21 @@ public class LimboSDLActivity extends SDLActivity
     }
 
     public void onDestroy() {
+        if (monitorDialog != null) {
+            if (monitorDialog.isShowing())
+                monitorDialog.dismiss();
+            monitorDialog = null;
+        }
+        if (hmpShell != null) {
+            hmpShell.close();
+            hmpShell = null;
+        }
+
         mNextNativeState = NativeState.PAUSED;
         mIsResumedCalled = false;
 
         if (SDLActivity.mBrokenLibraries) {
+            super.onDestroy();
             return;
         }
 
@@ -187,11 +204,22 @@ public class LimboSDLActivity extends SDLActivity
         SDLActivity.mSuspendOnly = true;
         removeListeners();
         quit = true;
+        // Release the SDLThread parked in runSDLMain(). Without this it keeps a
+        // stack frame pointing at this Activity (and its 170kB of views), which
+        // is exactly the leak LeakCanary reports after disconnect/reconnect.
+        synchronized (this) {
+            notifyAll();
+        }
         super.onDestroy();
     }
 
     private void removeListeners() {
-        MachineController.getInstance().removeOnStatusChangeListener(this);
+        MachineController controller = MachineController.getInstance();
+        controller.removeOnStatusChangeListener(this);
+        // MachineController is a process-wide singleton: leaving the event
+        // listener registered pins this Activity (and its whole view tree)
+        // for the lifetime of the process.
+        controller.removeOnEventListener(this);
         mKeyMapManager.setOnSendKeyEventListener(this);
         mKeyMapManager.setOnSendMouseEventListener(this);
         mKeyMapManager.setOnUnhandledTouchEventListener(this);
@@ -227,15 +255,11 @@ public class LimboSDLActivity extends SDLActivity
                 }
             }, 500);
         } else if (item.getItemId() == R.id.itemMonitor) {
-            if (monitorMode) {
-                showVMDisplay();
-            } else {
-                showMonitor();
-            }
+            showMonitor();
         } else if (item.getItemId() == R.id.itemVolume) {
             promptVolume();
         } else if (item.getItemId() == R.id.itemSaveState) {
-            LimboActivityCommon.promptPause(this, viewListener);
+            LimboActivityCommon.promptSaveVM(this, viewListener);
         } else if (item.getItemId() == R.id.itemCtrlAltDel) {
             sendCtrlAltDel();
         } else if (item.getItemId() == R.id.itemHelp) {
@@ -394,10 +418,6 @@ public class LimboSDLActivity extends SDLActivity
             actionShow = MenuItem.SHOW_AS_ACTION_ALWAYS;
         }
 
-        // Remove Monitor console for SDL2 it creates 2 SDL windows and SDL for
-        // android supports only 1
-        menu.removeItem(menu.findItem(R.id.itemMonitor).getItemId());
-
         // Remove scaling for now
         menu.removeItem(menu.findItem(R.id.itemScaling).getItemId());
 
@@ -415,24 +435,40 @@ public class LimboSDLActivity extends SDLActivity
         for (int i = 0; i < menu.size() && i < maxMenuItemsShown; i++) {
             menu.getItem(i).setShowAsAction(actionShow);
         }
+        LimboActivity.tintMenuIcons(menu);
         return true;
     }
 
     private void showMonitor() {
-        new Thread(new Runnable() {
-            public void run() {
-                monitorMode = true;
-                //TODO: enable qemu monitor if and when libSDL for Android allows
-                // multiple windows
-                sendCtrlAlt(KeyEvent.KEYCODE_2);
-            }
-        }).start();
-
+        // QEMU's own SDL text console needs a second window, which libSDL on
+        // Android cannot create. The monitor therefore runs in-app and drives
+        // QEMU over the QMP socket with human-monitor-command.
+        // Always build a fresh dialog and socket. Re-showing the same instance
+        // after it was dismissed leaves it with a shut-down executor, and the
+        // old dialog's onStop() would close a shared socket underneath the new
+        // one, which is why tapping "terminal" a second time used to do nothing.
+        final boolean reopen = monitorDialog != null && monitorDialog.isShowing();
+        if (reopen) {
+            monitorDialog.dismiss();
+            monitorDialog = null;
+            // dismiss() removes the window on the next loop turn; showing the
+            // replacement in the same frame makes the window manager drop it.
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isFinishing() && !isDestroyed())
+                        openMonitor();
+                }
+            }, 80);
+            return;
+        }
+        openMonitor();
     }
 
-    private void showVMDisplay() {
-        monitorMode = false;
-        sendCtrlAlt(KeyEvent.KEYCODE_1);
+    private void openMonitor() {
+        hmpShell = new HmpShell();
+        monitorDialog = new MonitorDialog(this, hmpShell);
+        monitorDialog.show();
     }
 
     // FIXME: We need this to able to catch complex characters strings like
@@ -491,6 +527,45 @@ public class LimboSDLActivity extends SDLActivity
         checkPendingActions();
         setupUserInterface();
         setupAudio();
+        applyWindowFullscreen();
+
+        // The window insets are still settling while we are being created (system
+        // bars are being hidden by applyWindowFullscreen()), so the SDL surface
+        // can be measured against the old, bar-padded window and the VM image is
+        // drawn a bit smaller than the screen with black borders around it. Once
+        // the window is really up, re-dispatch the insets and re-measure. This is
+        // what showing/hiding the toolbar does by hand.
+        if (mSurface != null) {
+            mSurface.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    applyWindowFullscreen();
+                    syncSurfaceWithWindow();
+                }
+            }, 600);
+            mSurface.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    syncSurfaceWithWindow();
+                }
+            }, 1800);
+        }
+    }
+
+    /**
+     * Re-applies the window insets and forces the SDL surface to be measured
+     * again, so it takes the whole screen once the system bars are gone.
+     */
+    private void syncSurfaceWithWindow() {
+        View decor = getWindow().getDecorView();
+        decor.requestApplyInsets();
+        if (mSurface != null) {
+            mSurface.requestLayout();
+            View toolbar = findViewById(R.id.toolbar);
+            Log.d(TAG, "surface sync: decor=" + decor.getWidth() + "x" + decor.getHeight()
+                    + " surface=" + mSurface.getWidth() + "x" + mSurface.getHeight()
+                    + " toolbar=" + (toolbar == null ? "null" : toolbar.getVisibility()));
+        }
     }
 
     private void setupUserInterface() {
@@ -499,14 +574,46 @@ public class LimboSDLActivity extends SDLActivity
     }
 
     private void setupScreen() {
-        if (LimboSettingsManager.getFullscreen(this)) {
-            getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        }
+        applyWindowFullscreen();
         PowerManager pm = (PowerManager) getApplicationContext().getSystemService(Context.POWER_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             if(pm.isSustainedPerformanceModeSupported())
                 getWindow().setSustainedPerformanceMode(true);
+        }
+    }
+
+    /**
+     * Puts the SDL screen into fullscreen right away.
+     * <p>
+     * SDL only switches the window to fullscreen when QEMU reports a resolution
+     * change. The first (and often only) report happens while this activity is
+     * still being created, i.e. before the LimboSDLSurface exists, so it is
+     * dropped. The screen then stays windowed - status and navigation bars
+     * visible - until something forces a relayout (showing/hiding the toolbar),
+     * which finally triggers LimboSDLSurface.refreshSurfaceView(). Applying the
+     * window flags ourselves makes the first frame fullscreen.
+     */
+    private void applyWindowFullscreen() {
+        if (!LimboSettingsManager.getFullscreen(this))
+            return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        // keep SDL in sync so it re-hides the bars if the user swipes them out
+        mFullscreenModeActive = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // draw into the notch area as well, same as SDL does when QEMU asks
+            // for fullscreen
+            WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(attrs);
         }
     }
 
@@ -684,15 +791,24 @@ public class LimboSDLActivity extends SDLActivity
                 if (pendingStop) {
                     pendingStop = false;
                     LimboActivityCommon.promptStopVM(LimboSDLActivity.this, viewListener);
-                } else if (pendingPause) {
-                    pendingPause = false;
-                    LimboActivityCommon.promptPause(LimboSDLActivity.this, viewListener);
                 }
             }
         }, 1000);
 
         if (!MachineController.getInstance().isPaused()) {
             machineRunning = true;
+            // QEMU sets its initial video mode while this activity is still being
+            // created, so the resolution change that normally asks SDL for
+            // fullscreen was dropped (the surface did not exist yet). Ask again
+            // once the surface is laid out and the VM is up.
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (machineRunning && mSurface != null) {
+                        ((LimboSDLSurface) mSurface).refreshSurfaceView();
+                    }
+                }
+            }, 1000);
         }
 
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -727,6 +843,13 @@ public class LimboSDLActivity extends SDLActivity
         super.onConfigurationChanged(newConfig);
         invalidateOptionsMenu();
         updateLayout(newConfig.orientation);
+        getWindow().getDecorView().post(new Runnable() {
+            @Override
+            public void run() {
+                applyWindowFullscreen();
+                syncSurfaceWithWindow();
+            }
+        });
     }
 
     public void updateLayout(int orientation) {
@@ -765,74 +888,80 @@ public class LimboSDLActivity extends SDLActivity
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(20, 20, 20, 20);
 
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-
-        int currRateDefault = getCurrentSDLRefreshRate(false);
-        final TextView valueDefault = new TextView(this);
-        String msg = getString(R.string.DefaultRefreshRate) + ": " + currRateDefault + " Hz";
-        valueDefault.setText(msg);
-        valueDefault.setPadding(10, 10, 10, 10);
-        valueDefault.setLayoutParams(params);
-        SeekBar rateDefault = new SeekBar(this);
-        rateDefault.setMax(Config.MAX_DISPLAY_REFRESH_RATE);
-        rateDefault.setProgress(currRateDefault);
-        rateDefault.setLayoutParams(params);
-        rateDefault.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int progress, boolean touch) {
-                String message = getString(R.string.DefaultRefreshRate) + ": " + (progress + 1) + " " + "Hz";
-                valueDefault.setText(message);
-            }
-
-            public void onStartTrackingTouch(SeekBar arg0) {
-            }
-
-            public void onStopTrackingTouch(SeekBar arg0) {
-                int progress = arg0.getProgress() + 1;
-                int refreshMs = 1000 / progress;
-                notifyAction(MachineAction.SET_SDL_REFRESH_RATE, new Object[] {refreshMs, false});
-            }
-        });
-
-        int currRateIdle = getCurrentSDLRefreshRate(true);
-        final TextView valueIdle = new TextView(this);
-        String msgIdle = getString(R.string.IdleRefreshRate) + ": " + currRateIdle + " Hz";
-        valueIdle.setText(msgIdle);
-        valueIdle.setLayoutParams(params);
-        valueIdle.setPadding(10, 10, 10, 10);
-        SeekBar rateIdle = new SeekBar(this);
-        rateIdle.setMax(Config.MAX_DISPLAY_REFRESH_RATE);
-        rateIdle.setProgress(currRateIdle);
-        rateIdle.setLayoutParams(params);
-        rateIdle.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int progress, boolean touch) {
-                String message = getString(R.string.IdleRefreshRate) + ": " + (progress + 1) + " " + "Hz";
-                valueIdle.setText(message);
-            }
-
-            public void onStartTrackingTouch(SeekBar arg0) {
-            }
-
-            public void onStopTrackingTouch(SeekBar arg0) {
-                int progress = arg0.getProgress() + 1;
-                int refreshMs = 1000 / progress;
-                notifyAction(MachineAction.SET_SDL_REFRESH_RATE, new Object[] {refreshMs, true});
-            }
-        });
-
-        layout.addView(valueDefault);
-        layout.addView(rateDefault);
-        layout.addView(valueIdle);
-        layout.addView(rateIdle);
+        layout.addView(createRefreshRateSlider(R.string.DefaultRefreshRate, false));
+        layout.addView(createRefreshRateSlider(R.string.IdleRefreshRate, true));
 
         return layout;
     }
 
+    /**
+     * One refresh rate slider. The seek bar runs from {@link Config#MIN_DISPLAY_REFRESH_RATE}
+     * to {@link Config#MAX_DISPLAY_REFRESH_RATE} Hz, so progress p means p + min Hz.
+     */
+    private LinearLayout createRefreshRateSlider(int titleRes, final boolean idle) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+
+        final int min = Config.MIN_DISPLAY_REFRESH_RATE;
+        final int max = Math.max(min + 1, Config.MAX_DISPLAY_REFRESH_RATE);
+        final int current = getCurrentSDLRefreshRate(idle);
+
+        final TextView value = new TextView(this);
+        value.setText(getString(titleRes) + ": " + current + " Hz");
+        value.setPadding(10, 10, 10, 10);
+        value.setLayoutParams(params);
+
+        SeekBar seek = new SeekBar(this);
+        seek.setMax(max - min);
+        seek.setProgress(current - min);
+        seek.setLayoutParams(params);
+        seek.setOnSeekBarChangeListener(new OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                value.setText(getString(titleRes) + ": " + (progress + min) + " Hz");
+            }
+
+            public void onStartTrackingTouch(SeekBar arg0) {
+            }
+
+            public void onStopTrackingTouch(SeekBar arg0) {
+                int hz = arg0.getProgress() + min;
+                notifyAction(MachineAction.SET_SDL_REFRESH_RATE, new Object[] {hz, idle});
+            }
+        });
+
+        block.addView(value);
+        block.addView(seek);
+        return block;
+    }
+
+    /** Refresh rate in Hz for the busy/idle state, clamped to the supported range. */
     public int getCurrentSDLRefreshRate(boolean idle) {
-        return 1000 / MachineController.getInstance().getSdlRefreshRate(idle);
+        int hz = MachineController.getInstance().getSdlRefreshRate(idle);
+        if (hz < Config.MIN_DISPLAY_REFRESH_RATE || hz > Config.MAX_DISPLAY_REFRESH_RATE) {
+            // Native returned 0/-1: the VM is not running yet, or the symbol is
+            // missing. Show the documented default instead of a nonsense number.
+            hz = idle ? Config.DEFAULT_IDLE_REFRESH_RATE : Config.DEFAULT_DISPLAY_REFRESH_RATE;
+        }
+        return hz;
     }
 
     //    private static Thread limboSDLThread = null;
+
+    /**
+     * Limbo has no SDL_main entry point: the VM is started by runSDLMain() below
+     * through the limbo JNI library. The upstream list ends with "main"
+     * (libmain.so), a library this project does not build, so loading it made
+     * SDLActivity set mBrokenLibraries and pop the "SDL Error" dialog on every
+     * VM start. Load what Limbo actually ships instead.
+     */
+    @Override
+    protected String[] getLibraries() {
+        return new String[]{"SDL2", "limbo"};
+    }
+
     @Override
     protected synchronized void runSDLMain() {
         notifyAction(MachineAction.START_VM, null);
@@ -885,7 +1014,11 @@ public class LimboSDLActivity extends SDLActivity
     //XXX: We want to suspend only when app is calling onPause()
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
-
+        // The system (or a dialog, the keyboard, ...) resets the system UI flags
+        // when we lose focus, so put the window back to fullscreen.
+        if (hasFocus) {
+            applyWindowFullscreen();
+        }
     }
 
     public void sendRightClick() {
@@ -1069,14 +1202,8 @@ public class LimboSDLActivity extends SDLActivity
 
     @Override
     public void onMachineStatusChanged(Machine machine, MachineController.MachineStatus status, Object o) {
-        switch (status) {
-            case SaveFailed:
-                LimboActivityCommon.promptPausedErrorVM(this, (String) o, viewListener);
-                break;
-            case SaveCompleted:
-                LimboActivityCommon.promptPausedVM(this, viewListener);
-                break;
-        }
+        // The legacy SaveFailed/SaveCompleted callbacks from the retired fd:
+        // save chain are no longer emitted. Saving is handled by VmStateManager.
     }
 
     public void notifyFieldChange(MachineProperty property, Object value) {

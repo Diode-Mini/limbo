@@ -88,4 +88,16 @@
         <item>directsync</item>
         <item>unsafe</item>
     </string-array>
+
+    <!-- How the VM framebuffer is filtered when scaled to the screen -->
+    <string-array name="sdlScaleLabels">
+        <item>Nearest</item>
+        <item>Bilinear</item>
+        <item>Anisotropic</item>
+    </string-array>
+    <string-array name="sdlScaleValues">
+        <item>nearest</item>
+        <item>linear</item>
+        <item>anisotropic</item>
+    </string-array>
 </resources>

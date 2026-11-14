@@ -47,7 +47,7 @@
 
     <item
         android:id="@+id/itemSaveState"
-        android:icon="@drawable/pause"
+        android:icon="@drawable/savestate"
         android:title="@string/save_state" />
 
     <item

@@ -1,9 +1,10 @@
 sb16
-ac97
 adlib
-cs4231a
 gus
-es1370
-hda
-pcspk
-all
+cs4231a
+ES1370
+AC97
+intel-hda
+isa-pcspk
+virtio-sound-pci
+virtio-sound-device

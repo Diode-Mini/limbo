@@ -1,0 +1,8 @@
+prefix=/root/limbo/limbo-android-lib/src/main/jni/deps-prefix
+includedir=${prefix}/include
+
+Name: egl
+Description: EGL 1.5 (Android NDK)
+Version: 1.5
+Libs: -lEGL
+Cflags: -I${includedir}

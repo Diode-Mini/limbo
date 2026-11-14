@@ -30,7 +30,7 @@
             android:layout_gravity="center|center_vertical"
             android:gravity="center|center_vertical"
             android:padding="10dp"
-            android:text="Graphics"
+            android:text="@string/tab_graphics"
             android:textSize="20sp"
             android:textStyle="bold" />
 
@@ -75,7 +75,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:text="Video Display: "
+                android:text="@string/label_video_display"
                 android:textSize="15sp" />
 
             <Spinner
@@ -86,6 +86,33 @@
                 android:gravity="right"
                 android:singleLine="true"
                 android:text=""
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <!-- Only shown for adapters whose VRAM can be sized (std/cirrus/vmware/ati) -->
+        <LinearLayout
+            android:id="@+id/vgameml"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="10dp">
+
+            <TextView
+                android:id="@+id/vgamemStr"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:text="@string/label_vga_memory"
+                android:textSize="15sp" />
+
+            <Spinner
+                android:id="@+id/vgamemval"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:gravity="right"
+                android:singleLine="true"
                 android:textSize="15sp" />
         </LinearLayout>
     </LinearLayout>

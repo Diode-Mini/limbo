@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Disk Cache 的取值保持英文：default/none/writethrough/... 是 QEMU
+         的 cache mode 原词，翻译后反而对不上文档。 -->
+
+    <string-array name="sdlScaleLabels">
+        <item>近邻</item>
+        <item>双线性</item>
+        <item>各向异性</item>
+    </string-array>
+</resources>

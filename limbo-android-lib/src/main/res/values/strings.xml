@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <string name="app_name">Limbo Emulator</string>
-    <string name="app_short_name">Limbo</string>
+    <string name="app_name">Limbo Arc</string>
+    <string name="app_short_name">Limbo Arc</string>
     <string name="address_caption">Address</string>
     <string name="alt_check">Alt</string>
     <string name="arrow_down">Down Arrow</string>
@@ -31,6 +31,10 @@
     <string name="devices">Devices</string>
     <string name="external_mouse">External Mouse</string>
     <string name="monitor">QEMU Monitor</string>
+    <string name="hmpHint">Monitor command, e.g. info block</string>
+    <string name="hmpRun">Run command</string>
+    <string name="hmpQuitConfirm">\"%1$s\" shuts down the virtual machine. Run it anyway?</string>
+    <string name="hmpNoQmp">Cannot reach QEMU at %1$s.\nEnable \"QMP server\" in Settings and start the VM before using the monitor.</string>
     <string name="export_settings">Export</string>
     <string name="export_settings_path">Export to file</string>
     <string name="enter_text_title">Enter Text to Send</string>
@@ -82,7 +86,16 @@
     <string name="repeater_save">Use this repeater address</string>
     <string name="save_as_copy">Save as Copy</string>
     <string name="scaling">Scaling</string>
-    <string name="save_state">Pause VM</string>
+    <string name="save_state">Save VM</string>
+    <string name="SaveVM">Save VM</string>
+    <string name="SaveVMConfirm">Save the current VM state? The VM will shut down and restore automatically on next start.</string>
+    <string name="SaveVMSaving">Saving VM state, please wait...</string>
+    <string name="SaveVMNeedQmp">Turn on QMP Server in settings to save the VM state.</string>
+    <string name="SaveVMCannotCreateDir">Could not create the VM state directory.</string>
+    <string name="SaveVMCannotDeleteOld">Could not remove the previous VM state file.</string>
+    <string name="SaveVMTimeout">Saving timed out.</string>
+    <string name="SaveVMFailed">Save failed: %1$s</string>
+    <string name="SaveVMLockedHint">VM state saved. Settings are locked until the VM is restored; removable devices can still be changed.</string>
     <string name="scaling_zoomable">Zoomable</string>
     <string name="send_button">Send</string>
     <string name="send_key_again">Send Key Again</string>
@@ -335,6 +348,19 @@
     <string name="ShowLog">Show log</string>
     <string name="ExportFilename">Export Filename</string>
     <string name="ImageName">Image Name</string>
+    <string name="newImage">New Image</string>
+    <string name="imageNameHint">File name</string>
+    <string name="imageSizeHint">Size</string>
+    <string name="imageFormat">Format</string>
+    <string name="imageSizeInvalid">Enter a valid size</string>
+    <string name="imageSizeTooLarge">Size must be between 1 MB and 2 TB</string>
+    <string name="creatingImage">Creating image…</string>
+    <string name="imageCreateFailed">Could not create image: %1$s</string>
+    <string name="imageDirNotLocal">Choose a local folder first (cloud and SAF folders are not supported for image creation)</string>
+    <string name="imageExists">A file with this name already exists</string>
+    <string name="preallocateMetadata">Preallocate metadata (qcow2)</string>
+    <string name="unitMB">MB</string>
+    <string name="unitGB">GB</string>
     <string name="NewDirectory">New Directory</string>
     <string name="Volume">Volume</string>
     <string name="DisplayMode">Display Mode</string>
@@ -366,10 +392,83 @@
     <string name="EnableAaudio">Enable Aaudio</string>
     <string name="EnableAaudioSummary">Aaudio is an alternative native sound streamer library for better audio performance. Needs app restart!</string>
     <string name="Interface">Interface</string>
+    <string name="sdlScaleMode">SDL Scale Mode</string>
+    <string name="sdlScaleModeSummary">Filtering used when the VM display is scaled to the screen: nearest is sharpest, bilinear is smoothest, anisotropic stays clearer on diagonal scaling. Takes effect after restarting the VM.</string>
     <string name="diskCache">Disk Cache</string>
     <string name="diskCacheSummary">Disk Cache might not work with Legacy Manager! If you encounter issues set to Default</string>
+    <string name="cacheUnsafeTitle">Unsafe disk cache</string>
+    <string name="cacheUnsafeMessage">cache=unsafe is the only mode QEMU will not flush by itself. If the VM is not shut down cleanly (power loss, force stop, crash) the guest filesystem can be left corrupted or lose data.\n\nContinue with unsafe caching?</string>
+    <string name="cacheUnsafeContinue">Continue</string>
     <string name="IgnoreBreakpointInvalidation">Ignore Breakpoint Invalidation</string>
     <string name="IgnoreBreakpointInvalidationSummary">Ignore Breakpoint Invalidation</string>
     <string name="ImportBIOSFile">Import BIOS</string>
     <string name="importBIOSInstructions">Select a BIOS file (bin, rom, etc..) to import.</string>
+
+    <!-- Layout labels -->
+    <string name="tab_advanced">Advanced</string>
+    <string name="label_extra_params">Extra QEMU Params: </string>
+    <string name="usb_controller">USB Controller</string>
+    <string name="scsi_controller">SCSI Controller</string>
+    <string name="tab_audio">Audio</string>
+    <string name="label_sound_card">Sound Card: </string>
+    <string name="tab_board">Board</string>
+    <string name="label_machine_type">Machine Type:\u0020</string>
+    <string name="label_cpu_model">CPU Model: </string>
+    <string name="label_cpu_cores">CPU Cores: </string>
+    <string name="label_ram">RAM Memory (MB) </string>
+    <string name="disable_hpet">Disable HPET</string>
+    <string name="disable_tsc">Disable TSC</string>
+    <string name="disable_acpi">Disable ACPI</string>
+    <string name="tab_boot">Boot</string>
+    <string name="label_boot_from">Boot from Device: </string>
+    <string name="label_kernel">Kernel: </string>
+    <string name="label_initrd">Initrd: </string>
+    <string name="label_append">Append: </string>
+    <string name="select">Select</string>
+    <string name="tab_graphics">Graphics</string>
+    <string name="label_video_display">Video Display: </string>
+    <string name="label_vga_memory">Video Memory: </string>
+    <string name="label_microphone">Microphone: </string>
+    <string name="microphone_permission_denied">Microphone permission was denied, so the guest gets no microphone. You can grant it later from Android settings.</string>
+    <string name="label_network">Network: </string>
+    <string name="label_nic_card">Network Card: </string>
+    <string name="label_dns">DNS Server: </string>
+    <string name="label_host_forward">Host Forward: </string>
+    <string name="tab_removable">Removable</string>
+    <string name="label_cdrom">CDROM: </string>
+    <string name="label_cdrom2">CDROM 2: </string>
+    <string name="label_floppy_a">Floppy A: </string>
+    <string name="label_floppy_b">Floppy B: </string>
+    <string name="label_sdcard">SD Card: </string>
+    <string name="tab_disks">Disks</string>
+    <string name="label_hdd_a">Hard Disk A: </string>
+    <string name="label_hdd_b">Hard Disk B: </string>
+    <string name="label_hdd_c">Hard Disk C: </string>
+    <string name="label_hdd_d">Hard Disk D: </string>
+    <string name="tab_ui">User Interface</string>
+
+
+    <!-- Preference categories -->
+    <string name="cat_files">Files</string>
+    <string name="cat_screen">Screen</string>
+    <string name="summary_show_fullscreen">Show Fullscreen</string>
+    <string name="cat_qmp">QMP</string>
+    <string name="cat_vnc">VNC</string>
+    <string name="cat_disk">Disk</string>
+    <string name="cat_fixes">Fixes</string>
+    <string name="cat_screen_immersion">Screen Immersion</string>
+    <string name="cat_updates">Updates</string>
+
+
+    <!-- Main screen summaries -->
+    <string name="cpu_cores_suffix">\u0020CPU(s)</string>
+    <string name="none">None</string>
+    <string name="empty_label">Empty</string>
+    <string name="label_video_card">Video Card:</string>
+    <string name="label_boot_summary">Boot from:</string>
+    <string name="biosAndKeymapInstalled">BIOS and Keymap files installed</string>
+    <string name="couldNotLoadVersionInfo">Could not load version information: </string>
+
+    <string name="label_bios">BIOS:\u0020</string>
+
 </resources>

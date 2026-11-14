@@ -68,6 +68,10 @@ public class Dispatcher implements ViewListener {
                 MachineController.getInstance().changeRemovableDevice(diskFileType, drivePath);
                 MachineFilePaths.insertRecentFilePath(Machine.FileType.CDROM, drivePath);
                 break;
+            case CDROM2:
+                MachineController.getInstance().changeRemovableDevice(diskFileType, drivePath);
+                MachineFilePaths.insertRecentFilePath(Machine.FileType.CDROM2, drivePath);
+                break;
             case FDA:
                 MachineFilePaths.insertRecentFilePath(Machine.FileType.FDA, drivePath);
                 MachineController.getInstance().changeRemovableDevice(diskFileType, drivePath);
@@ -93,6 +97,9 @@ public class Dispatcher implements ViewListener {
         switch (machineProperty) {
             case CDROM:
                 getMachine().setEnableCDROM(isChecked);
+                break;
+            case CDROM2:
+                getMachine().setEnableCD2(isChecked);
                 break;
             case FDA:
                 getMachine().setEnableFDA(isChecked);
@@ -144,8 +151,15 @@ public class Dispatcher implements ViewListener {
                 break;
             case MEDIA_INTERFACE:
                 setDriveMediaInterface(value);
+                break;
             case SOUNDCARD:
                 getMachine().setSoundCard(convertString(property, value));
+                break;
+            case MICROPHONE:
+                getMachine().setMicrophone(convertBoolean(property, value));
+                break;
+            case USB_CONTROLLER:
+                getMachine().setUsbController(convertString(property, value));
                 break;
             case CPU:
                 getMachine().setCpu((String) value);
@@ -182,6 +196,12 @@ public class Dispatcher implements ViewListener {
                 break;
             case VGA:
                 getMachine().setVga(convertString(property, value));
+                break;
+            case VGA_MEMORY:
+                getMachine().setVgaMemory(convertInt(property, value));
+                break;
+            case BIOS:
+                getMachine().setBios(convertString(property, value));
                 break;
             case DISABLE_ACPI:
                 getMachine().setDisableACPI((convertBoolean(property, value) ? 1 : 0));
@@ -240,6 +260,9 @@ public class Dispatcher implements ViewListener {
             case CDROM:
                 getMachine().setCdInterface(driveInterface);
                 break;
+            case CDROM2:
+                getMachine().setCd2Interface(driveInterface);
+                break;
         }
     }
 
@@ -272,6 +295,8 @@ public class Dispatcher implements ViewListener {
         switch (property) {
             case CDROM:
                 return getMachine().isEnableCDROM();
+            case CDROM2:
+                return getMachine().isEnableCD2();
             case FDA:
                 return getMachine().isEnableFDA();
             case FDB:
@@ -309,7 +334,8 @@ public class Dispatcher implements ViewListener {
                 MachineController.getInstance().startvm();
                 break;
             case PAUSE_VM:
-                MachineController.getInstance().pausevm();
+                // Retired: "Save VM" is handled by VmStateManager (QMP migrate
+                // to a file), not the old fd: migration + PAUSED flag path.
                 break;
             case CONTINUE_VM:
                 MachineController.getInstance().continueVM(convertInt(action, value));
@@ -353,9 +379,9 @@ public class Dispatcher implements ViewListener {
 
     private void changeSDLRefreshRate(Object value) {
         Object[] params = (Object[]) value;
-        int ms = (int) params[0];
+        int hz = (int) params[0];
         boolean idle = (boolean) params[1];
-        MachineController.getInstance().setSdlRefreshRate(ms, idle);
+        MachineController.getInstance().setSdlRefreshRate(hz, idle);
     }
 
     private void displayChanged(Object value) {

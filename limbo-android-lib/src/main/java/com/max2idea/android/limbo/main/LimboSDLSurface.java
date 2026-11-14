@@ -28,7 +28,7 @@ import android.view.View;
 
 import com.max2idea.android.limbo.machine.MachineAction;
 
-import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 import org.libsdl.app.SDLControllerManager;
 
 import java.util.ArrayList;
@@ -39,7 +39,7 @@ import java.util.ArrayList;
  * changes, and a usefull keymapper. The trackpad and mouse support is part our custom SDL extensions
  * (see jni/compat/sdl-extensions).
  */
-public class LimboSDLSurface extends SDLActivity.ExSDLSurface
+public class LimboSDLSurface extends SDLSurface
         implements View.OnKeyListener, View.OnTouchListener {
     private static final String TAG = "LimboSDLSurface";
 

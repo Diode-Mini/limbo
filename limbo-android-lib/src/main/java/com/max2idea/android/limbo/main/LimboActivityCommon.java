@@ -37,6 +37,8 @@ import com.max2idea.android.limbo.help.Help;
 import com.max2idea.android.limbo.install.Installer;
 import com.max2idea.android.limbo.machine.Machine;
 import com.max2idea.android.limbo.machine.MachineAction;
+import com.max2idea.android.limbo.machine.MachineController;
+import com.max2idea.android.limbo.machine.VmStateManager;
 import com.max2idea.android.limbo.network.NetworkUtils;
 import com.max2idea.android.limbo.toast.ToastUtils;
 
@@ -64,52 +66,58 @@ public class LimboActivityCommon {
         });
     }
 
-    public static void promptPausedErrorVM(final Activity activity, final String msg, final ViewListener viewListener) {
+    // Legacy "Pause VM" error dialog removed with the retired fd: save chain.
+
+    /**
+     * "Save VM": writes the whole VM state to a standalone file via QEMU's
+     * migration stream, then shuts the VM down with the normal STOP_VM path.
+     * Replaces the old Pause VM implementation (fd: migration + PAUSED flag).
+     */
+    public static void promptSaveVM(final Activity activity, final ViewListener viewListener) {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-
-                String message = msg != null ? msg : activity.getString(R.string.CouldNotPauseVMViewLogFileDetails);
-                new AlertDialog.Builder(activity).setTitle(R.string.Error).setMessage(message)
-                        .setPositiveButton(activity.getString(android.R.string.ok), new DialogInterface.OnClickListener() {
+                new AlertDialog.Builder(activity)
+                        .setTitle(R.string.SaveVM)
+                        .setMessage(R.string.SaveVMConfirm)
+                        .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                            @Override
                             public void onClick(DialogInterface dialog, int which) {
-                                Thread t = new Thread(new Runnable() {
-                                    public void run() {
-                                        viewListener.onAction(MachineAction.CONTINUE_VM, 0);
-                                    }
-                                });
-                                t.start();
+                                startSaveVM(activity, viewListener);
                             }
-                        }).show();
-
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
             }
         });
     }
 
-    public static void promptPause(final Activity activity, final ViewListener viewListener) {
-        if (!LimboSettingsManager.getEnableQmp(activity)) {
-            ToastUtils.toastShort(activity, activity.getString(R.string.EnableQMPForSavingVMState));
+    private static void startSaveVM(final Activity activity, final ViewListener viewListener) {
+        final Machine machine = MachineController.getInstance().getMachine();
+        if (machine == null) {
+            ToastUtils.toastShort(activity, activity.getString(R.string.SaveVMFailed, "no machine"));
             return;
         }
+        final AlertDialog saving = new AlertDialog.Builder(activity)
+                .setTitle(R.string.SaveVM)
+                .setMessage(R.string.SaveVMSaving)
+                .setCancelable(false)
+                .show();
 
-        activity.runOnUiThread(new Runnable() {
+        VmStateManager.save(activity, machine.getName(), new VmStateManager.SaveCallback() {
             @Override
-            public void run() {
-
-                final AlertDialog alertDialog;
-                alertDialog = new AlertDialog.Builder(activity).create();
-                alertDialog.setTitle(activity.getString(R.string.PauseVM));
-                TextView stateView = new TextView(activity);
-                stateView.setText(R.string.pauseVMWarning);
-                stateView.setPadding(20, 20, 20, 20);
-                alertDialog.setView(stateView);
-
-                alertDialog.setButton(DialogInterface.BUTTON_POSITIVE, activity.getString(R.string.Pause), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
-                        viewListener.onAction(MachineAction.PAUSE_VM, null);
-                    }
-                });
-                alertDialog.show();
+            public void onResult(String error) {
+                try {
+                    saving.dismiss();
+                } catch (Exception ignored) {
+                }
+                if (error != null) {
+                    ToastUtils.toastLong(activity, activity.getString(R.string.SaveVMFailed, error));
+                    return;
+                }
+                // Saved. Shut the VM down through the regular (safe) STOP_VM path,
+                // not by sending a standalone QMP "quit".
+                viewListener.onAction(MachineAction.STOP_VM, null);
             }
         });
     }
@@ -134,22 +142,7 @@ public class LimboActivityCommon {
         });
     }
 
-    public static void promptPausedVM(final Activity activity, final ViewListener viewListener) {
-        activity.runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-
-                new AlertDialog.Builder(activity).setCancelable(false).setTitle(R.string.Paused)
-                        .setMessage(R.string.VMPausedPressOkToExit)
-                        .setPositiveButton(R.string.Ok, new DialogInterface.OnClickListener() {
-                            public void onClick(DialogInterface dialog, int which) {
-                                viewListener.onAction(MachineAction.STOP_VM, null);
-                            }
-                        }).show();
-
-            }
-        });
-    }
+    // Legacy "Paused VM" dialog removed with the retired fd: save chain.
 
     public static void promptVNCServer(final Context context, final String msg, final ViewListener viewListener) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {

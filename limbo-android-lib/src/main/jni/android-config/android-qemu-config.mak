@@ -190,6 +190,8 @@ else ifeq ($(APP_ABI), x86_64)
 endif
 
 QEMU_LDFLAGS=\
+	-Wl,-O1 \
+	-Wl,--icf=all \
 	-L$(LIMBO_JNI_ROOT)/../obj/local/$(APP_ABI) \
 	-lcompat-limbo \
 	-lglib-2.0 \

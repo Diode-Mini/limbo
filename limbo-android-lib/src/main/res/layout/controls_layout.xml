@@ -41,8 +41,9 @@
             android:layout_alignParentBottom="true"
             android:layout_centerHorizontal="true"
             android:layout_weight="1"
+            android:contentDescription="@string/save_state"
             android:focusable="true"
-            android:src="@drawable/pause" />
+            android:src="@drawable/savestate" />
 
         <ImageButton
             android:id="@+id/stopvm"

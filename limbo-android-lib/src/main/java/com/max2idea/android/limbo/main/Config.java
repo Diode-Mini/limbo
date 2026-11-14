@@ -27,6 +27,10 @@ import java.util.LinkedHashMap;
  */
 public class Config {
 
+    // UI-only build switch: skip loading native .so libraries so the APK can
+    // render the UI without QEMU/SDL binaries. Set to false for a full build.
+    public static final boolean UI_ONLY = false;
+
     // Constants
     public static final int SDL_MOUSE_LEFT = 1;
     public static final int SDL_MOUSE_MIDDLE = 2;
@@ -120,6 +124,32 @@ public class Config {
 
     //Enable if you build with KVM support, needes android-21 platform
     public static boolean enableKVM = false;
+
+    /**
+     * KVM is used automatically when the kernel actually exposes it; the
+     * settings screen has no switch for it anymore. Most phones do not ship
+     * /dev/kvm, in which case QEMU falls back to TCG.
+     */
+    public static boolean isKvmUsable() {
+        java.io.File kvm = new java.io.File("/dev/kvm");
+        if (!kvm.exists())
+            return false;
+        // SELinux may allow stat() but deny open(), so actually open the node.
+        java.io.FileInputStream stream = null;
+        try {
+            stream = new java.io.FileInputStream(kvm);
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (stream != null) {
+                try {
+                    stream.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
     public static String storagedir = null;
     //Some OSes don't like emulated multi cores for QEMU 2.9.1 you can disable here
     /// thought there is also the Disable TSC feature so you don't have to do it here
@@ -152,7 +182,11 @@ public class Config {
     //QMP
     public static String QMPServer = "127.0.0.1";
     public static int QMPPort = 4444;
-    public static int MAX_DISPLAY_REFRESH_RATE = 100; //Hz
+    public static int MAX_DISPLAY_REFRESH_RATE = 120; //Hz
+    public static int MIN_DISPLAY_REFRESH_RATE = 1; //Hz
+    // Must match the defaults of limbo_sdl_refresh_rate_* in ui/sdl2.c
+    public static int DEFAULT_DISPLAY_REFRESH_RATE = 60; //Hz, VM is busy
+    public static int DEFAULT_IDLE_REFRESH_RATE = 30; //Hz, no input activity
     // VNC Defaults
     public static String defaultVNCHost = "127.0.0.1";
     //It seems that new versions of qemu expect a relative number
@@ -183,9 +217,9 @@ public class Config {
     public static final String traceEventsFile = "/sdcard/limbo/tmp/events";
     public static final String traceLogFile = "/sdcard/limbo/log.txt";
 
-    // override translation block size
-    public static boolean overrideTbSize;
-    public static String tbSize = "32M";
+    // Translation block cache size, MiB (K/M/G suffixes accepted as well).
+    // QEMU's own default is 32 MiB which is far too small for large guests.
+    public static String tbSize = "512M";
 
     // Class that starts when user presses notification
     public static Class<?> clientClass = null;

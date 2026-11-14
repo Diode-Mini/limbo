@@ -12,315 +12,260 @@ ndkbuild=cd $(NDK_PROJECT_PATH) && $(NDK_BUILD) -j $(BUILD_THREADS)
 ndkclean=cd $(NDK_PROJECT_PATH) && $(NDK_BUILD) clean
 ndkcleanobj=rm -rf $(NDK_PROJECT_PATH)/obj/
 
-ifeq ($(NDK_ENV), windows)
-	ndkgdb=cd $(NDK_PROJECT_PATH) && ndk-gdb.cmd
-else ifeq ($(NDK_ENV), windows-x86_64)
-	ndkgdb=cd $(NDK_PROJECT_PATH) && ndk-gdb.cmd
-else
-	ndkgdb=cd $(NDK_PROJECT_PATH) && ndk-gdb
-endif
-
 CREATE_OBJDIR=mkdir -p $(NDK_PROJECT_PATH)/obj/local/$(APP_ABI)/
 CREATE_LIBSDIR=mkdir -p $(NDK_PROJECT_PATH)/libs/$(APP_ABI_DIR)/
 DEL_LIBSDIR=rm -rf $(NDK_PROJECT_PATH)/libs/* \
 	$(NDK_PROJECT_PATH)/jniLibs/* \
-	$(LIMBO_APP_X86)/jniLibs/* \
-	$(LIMBO_APP_ARM)/jniLibs/* \
-	$(LIMBO_APP_PPC)/jniLibs/* \
-	$(LIMBO_APP_SPARC)/jniLibs/*
+	$(LIMBO_APP_X86)/jniLibs/*
 
-
-INSTALL_GLIB_LIBS=cp -f glib/glib/.libs/*.so \
-    $(NDK_PROJECT_PATH)/obj/local/$(APP_ABI)/
-
-INSTALL_FFI_LIBS=cp -f libffi/$(GNU_HOST)/.libs/*.a \
-    $(NDK_PROJECT_PATH)/obj/local/$(APP_ABI)/
-
-INSTALL_PIXMAN_LIBS=cp -f pixman/pixman/.libs/*.so \
-    $(NDK_PROJECT_PATH)/obj/local/$(APP_ABI)/
-
-MOD_QEMU_LIBS=$(OBJCOPY) --redefine-sym open=android_open  \
-    qemu/x86_64-softmmu/qemu-system-x86_64
-
-INSTALL_LIBS=cp -f $(NDK_PROJECT_PATH)/obj/local/$(APP_ABI)/*.so \
-	../libs/$(APP_ABI_DIR)/
-
-REMOVE_GDBSETUP=rm -f ../libs/$(APP_ABI_DIR)/gdb.setup
-REMOVE_GDBSERVER=rm -f ../libs/$(APP_ABI_DIR)/gdbserver
-
-SYNC_LIBS=rsync -av --exclude libqemu-system-* ../libs/* ../jniLibs/
-
+# ---------------------------------------------------------------------------
+# Paths shared by the Meson based dependency and QEMU builds
+# ---------------------------------------------------------------------------
 LIMBO_PRJ_ROOT=../../../..
 LIMBO_APP_X86=$(LIMBO_PRJ_ROOT)/limbo-android-x86/src/main
-LIMBO_APP_ARM=$(LIMBO_PRJ_ROOT)/limbo-android-arm/src/main
-LIMBO_APP_PPC=$(LIMBO_PRJ_ROOT)/limbo-android-ppc/src/main
-LIMBO_APP_SPARC=$(LIMBO_PRJ_ROOT)/limbo-android-sparc/src/main
+DEPS_PREFIX=$(LIMBO_JNI_ROOT)/deps-prefix
+MESON_CROSS_FILE=$(LIMBO_JNI_ROOT)/android-config/meson-cross-android-arm64.ini
+MESON_ENV=PKG_CONFIG_PATH=$(DEPS_PREFIX)/lib/pkgconfig PKG_CONFIG_LIBDIR=$(DEPS_PREFIX)/lib/pkgconfig
+NDK_BIN=$(NDK_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin
+CROSS_PREFIX=/root/ndk-cross/bin/aarch64-linux-android-
+QEMU_BUILD_DIR=$(LIMBO_JNI_ROOT)/qemu/build
+QEMU_TARGET=qemu-system-x86_64
+QEMU_SO=libqemu-system-x86_64.so
 
-SYNC_LIBS_X86=rsync -av --include='libqemu-system-x86*.so' \
-    --include='gdbserver' --include='gdb.setup' \
-    --include='*/' --exclude='*' \
-    ../libs/ $(LIMBO_APP_X86)/jniLibs/
-SYNC_LIBS_ARM=rsync -av --include='libqemu-system-arm*.so' \
-    --include='libqemu-system-aarch64*.so' \
-    --include='gdbserver' --include='gdb.setup' \
-    --include='*/' --exclude='*' \
-    ../libs/ $(LIMBO_APP_ARM)/jniLibs/
-SYNC_LIBS_PPC=rsync -av --include='libqemu-system-ppc*.so' \
-    --include='gdbserver' --include='gdb.setup' \
-    --include='*/' --exclude='*' \
-    ../libs/ $(LIMBO_APP_PPC)/jniLibs/
-SYNC_LIBS_SPARC=rsync -av --include='libqemu-system-sparc*.so' \
-    --include='gdbserver' --include='gdb.setup' \
-    --include='*/' --exclude='*' \
-    ../libs/ $(LIMBO_APP_SPARC)/jniLibs/
+MESON_BUILD_GLIB=$(LIMBO_JNI_ROOT)/build-glib
+MESON_BUILD_PIXMAN=$(LIMBO_JNI_ROOT)/build-pixman
+MESON_BUILD_SLIRP=$(LIMBO_JNI_ROOT)/build-slirp
+MESON_BUILD_LIBFFI=$(LIMBO_JNI_ROOT)/build-libffi
+MESON_BUILD_PCRE2=$(LIMBO_JNI_ROOT)/build-pcre2
+MESON_BUILD_EPOXY=$(LIMBO_JNI_ROOT)/build-epoxy
+EPOXY_SRC=$(LIMBO_JNI_ROOT)/libepoxy-1.5.10
 
-COPY_ROMS=-mkdir -p ../assets/roms && cp -rf ./qemu/pc-bios/*.rom \
-./qemu/pc-bios/*.bin \
-./qemu/pc-bios/*.img \
-./qemu/pc-bios/*.bmp \
-./qemu/pc-bios/*.ico \
-./qemu/pc-bios/*.svg \
-./qemu/pc-bios/*.rsrc \
-./qemu/pc-bios/openbios-* \
-./qemu/pc-bios/README \
-../assets/roms/
+MESON_COMMON=--prefix=$(DEPS_PREFIX) --default-library=shared --buildtype=release
+MESON_GLIB_FLAGS=$(MESON_COMMON) --wrap-mode=nodownload \
+	-Dintrospection=disabled -Dselinux=disabled -Dlibmount=disabled -Ddtrace=disabled \
+	-Dsystemtap=disabled -Dtests=false -Dman-pages=disabled -Ddocumentation=false \
+	-Dgtk_doc=false -Dbsymbolic_functions=false -Dglib_debug=disabled
+MESON_PIXMAN_FLAGS=$(MESON_COMMON) \
+	-Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Dopenmp=disabled \
+	-Dmmx=disabled -Dsse2=disabled -Dssse3=disabled -Dvmx=disabled -Dloongson-mmi=disabled \
+	-Dmips-dspr2=disabled -Drvv=disabled -Dgnu-inline-asm=disabled -Dneon=disabled \
+	-Darm-simd=disabled -Da64-neon=enabled
+
+# QEMU 11 has no autotools build anymore. We still follow Limbo's approach of
+# linking the system emulator as a shared object (-shared) that the JNI layer
+# dlopen()s and drives through qemu_init()/qemu_main_loop().
+QEMU_CONFIGURE_FLAGS= \
+	--cross-prefix=$(CROSS_PREFIX) \
+	--target-list=x86_64-softmmu \
+	--cpu=aarch64 \
+	--disable-pie \
+	--enable-sdl \
+	--audio-drv-list=sdl \
+	--enable-slirp \
+	--enable-opengl \
+	--disable-curses \
+	--disable-tools \
+	--disable-docs \
+	--disable-werror \
+	--disable-vhost-user \
+	--disable-vhost-vdpa \
+	--disable-vhost-net \
+	--disable-vhost-user-blk-server \
+	--disable-vduse-blk-export \
+	--disable-plugins \
+	--disable-dbus-display \
+	--disable-guest-agent \
+	--extra-cflags="-fPIC -DSDL_MAIN_HANDLED -fno-semantic-interposition -O3 -mtune=cortex-a76 -fno-plt" \
+	--extra-ldflags="-shared -Wl,-Bsymbolic-functions"
+
+# ---------------------------------------------------------------------------
+# Install helpers
+# ---------------------------------------------------------------------------
+DEPS_LIBS=libglib-2.0.so libgobject-2.0.so libgio-2.0.so libgmodule-2.0.so \
+	libintl.so libpixman-1.so libslirp.so libepoxy.so
+
+INSTALL_DEPS_LIBS=mkdir -p ../libs/$(APP_ABI_DIR) && \
+	cp -f $(addprefix $(DEPS_PREFIX)/lib/,$(DEPS_LIBS)) ../libs/$(APP_ABI_DIR)/
+
+INSTALL_QEMU_LIB=cp -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET) \
+	../libs/$(APP_ABI_DIR)/$(QEMU_SO) && \
+	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/$(QEMU_SO)
+
+# QEMU may not have been built yet (first "make ndk"), so never fail on it.
+INSTALL_QEMU_LIB_IF_BUILT=if [ -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET) ]; then \
+	cp -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET) ../libs/$(APP_ABI_DIR)/$(QEMU_SO) && \
+	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/$(QEMU_SO); \
+	else echo "qemu not built yet, skipping"; fi
+
+# ndk-build already emits into <project>/libs, which is src/main/libs
+
+COPY_ROMS=mkdir -p ../assets/roms && cp -rf ./qemu/pc-bios/*.rom \
+	./qemu/pc-bios/*.bin \
+	./qemu/pc-bios/*.img \
+	./qemu/pc-bios/*.bmp \
+	./qemu/pc-bios/*.ico \
+	./qemu/pc-bios/*.svg \
+	./qemu/pc-bios/*.rsrc \
+	../assets/roms/ 2>/dev/null || true
+
+# QEMU ships the x86 UEFI firmware bzip2-compressed, split into a code image
+# and a variables template.  Keep them apart: OVMF wants CODE read-only at
+# 0xFFC84000 and VARS writable at 0xFFC00000, which maps 1:1 onto a pair of
+# pflash drives (unit=0 / unit=1).  QEMU 11 only ships an edk2-i386-vars
+# template; it is architecture neutral and upstream uses it for x86_64 too.
+EDK2_CODE=edk2-x86_64-code
+EDK2_VARS=edk2-i386-vars
+
+COPY_ROMS_EDK2=mkdir -p ../assets/roms && \
+	bzip2 -dc ./qemu/pc-bios/$(EDK2_CODE).fd.bz2 > ../assets/roms/ovmf-code.fd && \
+	bzip2 -dc ./qemu/pc-bios/$(EDK2_VARS).fd.bz2 > ../assets/roms/ovmf-vars.fd && \
+	cp -f ./qemu/pc-bios/edk2-licenses.txt ../assets/roms/ && \
+	rm -f ../assets/roms/edk2-*.fd ../assets/roms/ovmf-x86_64.fd
 
 COPY_KEYMAPS=cp -rf ./qemu/pc-bios/keymaps ../assets/roms/
+
 COPY_QEMU_VERSION=cp -f ./qemu/VERSION ../assets/QEMU_VERSION
+
 COPY_RESOLV_CONF=mkdir -p ../assets/roms/etc/ && printf "nameserver 8.8.8.8\n\n" > ../assets/roms/etc/resolv.conf
 
-COPY_ASSETS_X86=mkdir -p ../../../../limbo-android-x86/src/main/assets/ && \
-    cp -rf ../assets/* ../../../../limbo-android-x86/src/main/assets/
-COPY_ASSETS_ARM=mkdir -p ../../../../limbo-android-arm/src/main/assets/ && \
-    cp -rf ../assets/* ../../../../limbo-android-arm/src/main/assets/
-COPY_ASSETS_PPC=mkdir -p ../../../../limbo-android-ppc/src/main/assets/ && \
-    cp -rf ../assets/* ../../../../limbo-android-ppc/src/main/assets/
-COPY_ASSETS_SPARC=mkdir -p ../../../../limbo-android-sparc/src/main/assets/ && \
-    cp -rf ../assets/* ../../../../limbo-android-sparc/src/main/assets/
+COPY_ASSETS_X86=mkdir -p $(LIMBO_APP_X86)/assets/ && cp -rf ../assets/* $(LIMBO_APP_X86)/assets/
 
-#RENAME_TUNCTL=mv -f $(NDK_PROJECT_PATH)/libs/$(APP_ABI)/tunctl \
-	$(NDK_PROJECT_PATH)/libs/$(APP_ABI)/libtunctl.so
-#RENAME_PARPROUTED=mv -f $(NDK_PROJECT_PATH)/libs/$(APP_ABI)/parprouted \
-	$(NDK_PROJECT_PATH)/libs/$(APP_ABI)/libparprouted.so
-	
-#GDB needs the gdb.setup under ./libs
-COPY_GDB_SETUP_LIBS=-cp -f $(NDK_PROJECT_PATH)/libs/$(APP_ABI)/gdb.setup \
-	$(NDK_PROJECT_PATH)/libs/gdb.setup
-	
-ifneq ($(NDK_DEBUG),1)
-	STRIP_LIBS=$(STRIP) $(NDK_PROJECT_PATH)/libs/$(APP_ABI_DIR)/*.so
-endif
-
-# we disable for now some options so armv7 host can compile with gcc
-PIXMAN_DISABLE_OPTIONS=--disable-mmx --disable-arm-iwmmxt --disable-arm-iwmmxt2  \
-	--disable-openmp  --disable-loongson-mmi  --disable-mmx    --disable-sse2   --disable-ssse3 \
-	--disable-vmx --disable-arm-simd   --disable-arm-neon   --disable-arm-iwmmxt   \
-	--disable-arm-iwmmxt2  --disable-mips-dspr2  --disable-gcc-inline-asm
-
-DEBUG =
-ifeq ($(NDK_DEBUG), 1)
-	LIBFFI_DEBUG = --enable-debug
-	LIBGLIB_DEBUG = --enable-debug
-	LIBPIXMAN_DEBUG =
-else
-	LIBFFI_DEBUG = --disable-debug
-    LIBGLIB_DEBUG = --disable-debug
-    LIBPIXMAN_DEBUG =
-endif
+# The app module packages no jniLibs at all: everything (QEMU included) ships in
+# the library module's src/main/libs. Copying the emulator into
+# limbo-android-x86/src/main/jniLibs as well made Gradle emit the 30 MB library
+# twice, so this sync is deliberately gone. Run "make package-check" instead if
+# you want to confirm the APK carries the library that was just built.
+SYNC_LIBS_X86=@echo "jniLibs are packaged by limbo-android-lib; nothing to sync"
 
 export
 
-.PHONY: limbo clean distclean clean-ndk createdirs clean-ffi clean-glib clean-qemu clean-pixman
+.PHONY: default limbo ndk deps deps-libffi deps-pcre2 deps-pixman deps-glib deps-slirp deps-epoxy \
+	config-qemu qemu install clean clean-ndk clean-deps clean-qemu createdirs
 
 default: limbo
-	
+
 createdirs:
 	$(CREATE_OBJDIR)
 	$(DEL_LIBSDIR)
 	$(CREATE_LIBSDIR)
 
+# ndk-build wipes libs/<abi>/* at every run (clean-installed-binaries), so the
+# dependency libraries installed by "make deps" have to be put back afterwards.
 ndk:
 	$(ndkbuild)
+	-$(INSTALL_DEPS_LIBS)
+	-$(INSTALL_QEMU_LIB_IF_BUILT)
 
 clean-ndk:
 	$(ndkclean)
 	$(ndkcleanobj)
 
-clean-ffi:
-	-cd $(LIMBO_JNI_ROOT)/libffi && $(MAKE) distclean
-	-cd $(LIMBO_JNI_ROOT)/libffi && $(MAKE) clean
+# ---------------------------------------------------------------------------
+# Dependencies (Meson / autotools out of tree)
+# ---------------------------------------------------------------------------
+deps-libffi:
+	mkdir -p $(MESON_BUILD_LIBFFI) && cd $(MESON_BUILD_LIBFFI) && \
+	CC=$(NDK_BIN)/aarch64-linux-android29-clang \
+	AR=$(NDK_BIN)/llvm-ar RANLIB=$(NDK_BIN)/llvm-ranlib \
+	CFLAGS="-fPIC -O2" LDFLAGS="-fuse-ld=lld" \
+	../libffi/configure --host=aarch64-linux-android \
+		--prefix=$(DEPS_PREFIX) --enable-static --disable-shared --disable-docs
+	$(MAKE) -C $(MESON_BUILD_LIBFFI) -j $(BUILD_THREADS)
+	$(MAKE) -C $(MESON_BUILD_LIBFFI) install
 
-config-ffi:
-	cd $(LIMBO_JNI_ROOT)/libffi && ./configure --host=$(GNU_HOST) $(LIBFFI_DEBUG) --enable-static --disable-shared \
-	CFLAGS="$(ARCH_CFLAGS) -I$(NDK_INCLUDE) --sysroot=$(NDK_SYSROOT) $(NDK_SYSROOT_ARCH_INC) " \
-	LDFLAGS="$(ARCH_LD_FLAGS) $(SYS_ROOT) -nostdlib -fno-unwind-tables "
+deps-pcre2:
+	mkdir -p $(MESON_BUILD_PCRE2) && cd $(MESON_BUILD_PCRE2) && \
+	CC=$(NDK_BIN)/aarch64-linux-android29-clang \
+	AR=$(NDK_BIN)/llvm-ar RANLIB=$(NDK_BIN)/llvm-ranlib \
+	CFLAGS="-fPIC -O2" LDFLAGS="-fuse-ld=lld" \
+	../pcre2/configure --host=aarch64-linux-android \
+		--prefix=$(DEPS_PREFIX) --enable-static --disable-shared \
+		--enable-pcre2-8 --disable-pcre2-16 --disable-pcre2-32 \
+		--enable-unicode --disable-pcre2grep --disable-pcre2test
+	$(MAKE) -C $(MESON_BUILD_PCRE2) -j $(BUILD_THREADS)
+	$(MAKE) -C $(MESON_BUILD_PCRE2) install
 
-ffi:
-	cd $(LIMBO_JNI_ROOT)/libffi && $(MAKE) -j $(BUILD_THREADS) \
-	CFLAGS="$(ARCH_CFLAGS) -I$(NDK_INCLUDE) --sysroot=$(NDK_SYSROOT) $(NDK_SYSROOT_ARCH_INC) " \
-	LDFLAGS="$(ARCH_LD_FLAGS) $(SYS_ROOT) -nostdlib -fno-unwind-tables "
-	$(INSTALL_FFI_LIBS)
+deps-pixman:
+	$(MESON_ENV) meson setup $(MESON_BUILD_PIXMAN) $(LIMBO_JNI_ROOT)/pixman \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_PIXMAN_FLAGS) \
+		|| $(MESON_ENV) meson setup --reconfigure $(MESON_BUILD_PIXMAN) $(LIMBO_JNI_ROOT)/pixman \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_PIXMAN_FLAGS)
+	ninja -C $(MESON_BUILD_PIXMAN) install
 
-config-glib: ndk
-	cd $(LIMBO_JNI_ROOT)/glib && NOCONFIGURE=1 ./autogen.sh
-	cd $(LIMBO_JNI_ROOT)/glib && cp -rf $(LIMBO_JNI_ROOT)/patches/android.cache . \
-	&& chmod a-w android.cache && ./configure --host=$(GNU_HOST) --cache-file=android.cache \
-	--disable-libmount  --disable-dtrace  --disable-systemtap --with-pcre=internal \
-	--with-libiconv=no \
-	--with-sysroot=$(SYSROOT) $(LIBGLIB_DEBUG) \
-	CFLAGS="$(ARCH_CFLAGS) -I$(NDK_INCLUDE) \
-	$(NDK_SYSROOT_INC) \
-	$(NDK_SYSROOT_ARCH_INC) \
-	-I${SYSROOT}/usr/include $(SYS_ROOT) \
-	-I${LIMBO_JNI_ROOT}/compat \
-	-I${LIMBO_JNI_ROOT}/compat/musl -I${LIMBO_JNI_ROOT}/compat/musl/include " \
-	LDFLAGS=" $(ARCH_LD_CLANG_FLAGS) $(ARCH_LD_FLAGS) $(SYS_ROOT) \
-	-L${LIMBO_JNI_ROOT}/../obj/local/$(APP_ABI) -lc -lcompat-musl -llog -lcompat-limbo " \
-	LIBFFI_CFLAGS="-I${LIMBO_JNI_ROOT}/libffi/$(GNU_HOST)/include " \
-	LIBFFI_LIBS="${LIMBO_JNI_ROOT}/../obj/local/$(APP_ABI)/libffi.a"
+deps-glib:
+	$(MESON_ENV) meson setup $(MESON_BUILD_GLIB) $(LIMBO_JNI_ROOT)/glib \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_GLIB_FLAGS) \
+		|| $(MESON_ENV) meson setup --reconfigure $(MESON_BUILD_GLIB) $(LIMBO_JNI_ROOT)/glib \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_GLIB_FLAGS)
+	ninja -C $(MESON_BUILD_GLIB) install
 
-glib: ndk
-	cd $(LIMBO_JNI_ROOT)/glib/glib && $(MAKE) -j $(BUILD_THREADS) CFLAGS="$(ARCH_CFLAGS) \
-	$(NDK_SYSROOT_INC) \
-	$(NDK_SYSROOT_ARCH_INC) \
-	-I$(NDK_INCLUDE)  -I${SYSROOT}/usr/include $(SYS_ROOT) \
-	-I${NDK_ROOT}/sources/android/support/include -I${LIMBO_JNI_ROOT}/compat \
-	-include ${LIMBO_JNI_ROOT}/compat/musl/compat_iconv.h -I${LIMBO_JNI_ROOT}/compat/musl -I${LIMBO_JNI_ROOT}/compat/musl/include " \
-	LDFLAGS=" $(ARCH_LD_CLANG_FLAGS) $(ARCH_LD_FLAGS) $(SYS_ROOT) -L${LIMBO_JNI_ROOT}/../obj/local/$(APP_ABI) \
-	-lc -lcompat-musl -llog -lcompat-limbo " \
-	-lgcc \
-	LIBFFI_CFLAGS="-I${LIMBO_JNI_ROOT}/libffi/$(GNU_HOST)/include " \
-	LIBFFI_LIBS="${LIMBO_JNI_ROOT}/libffi/$(GNU_HOST)/.libs/libffi.a "
-	$(INSTALL_GLIB_LIBS)
+deps-slirp:
+	$(MESON_ENV) meson setup $(MESON_BUILD_SLIRP) $(LIMBO_JNI_ROOT)/slirp \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_COMMON) \
+		|| $(MESON_ENV) meson setup --reconfigure $(MESON_BUILD_SLIRP) $(LIMBO_JNI_ROOT)/slirp \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_COMMON)
+	ninja -C $(MESON_BUILD_SLIRP) install
 
-clean-glib:
-	-find $(LIMBO_JNI_ROOT)/glib/ -name "*.lo" -exec rm -rf {} \;
-	-cd $(LIMBO_JNI_ROOT)/glib && $(MAKE) distclean
-	-cd $(LIMBO_JNI_ROOT)/glib && $(MAKE) clean
-	-rm -rf $(LIMBO_JNI_ROOT)/glib/android.cache
+# libepoxy is only needed by QEMU's OpenGL display path (-display sdl,gl=on).
+# Only EGL/GLES is built: Android has no GLX/X11, and virglrenderer is not used.
+MESON_EPOXY_FLAGS=$(MESON_COMMON) -Ddocs=false -Dtests=false -Dx11=false -Dglx=no -Degl=yes
 
+deps-epoxy:
+	$(MESON_ENV) meson setup $(MESON_BUILD_EPOXY) $(EPOXY_SRC) \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_EPOXY_FLAGS) \
+		|| $(MESON_ENV) meson setup --reconfigure $(MESON_BUILD_EPOXY) $(EPOXY_SRC) \
+		--cross-file $(MESON_CROSS_FILE) $(MESON_EPOXY_FLAGS)
+	ninja -C $(MESON_BUILD_EPOXY) install
+	@printf 'Name: egl\nDescription: EGL 1.5 (Android NDK)\nVersion: 1.5\nLibs: -lEGL\n' \
+		> $(DEPS_PREFIX)/lib/pkgconfig/egl.pc
+	@printf 'Name: gl\nDescription: OpenGL ES 2.0/3.0 (Android NDK, epoxy EGL backend)\nVersion: 3.0\nLibs: -lGLESv2\n' \
+		> $(DEPS_PREFIX)/lib/pkgconfig/gl.pc
 
-config-pixman: ndk
-	cd $(LIMBO_JNI_ROOT)/pixman && ./configure --host=$(GNU_HOST) --with-sysroot=$(SYSROOT) \
-	--disable-libtool-lock \
-	$(PIXMAN_DISABLE_OPTIONS) \
-	$(LIBPIXMAN_DEBUG) \
-	CFLAGS="$(ARCH_CFLAGS) -I$(NDK_INCLUDE) \
-	$(NDK_SYSROOT_INC) \
-	$(NDK_SYSROOT_ARCH_INC) \
-	-I${SYSROOT}/usr/include $(SYS_ROOT) -I${NDK_ROOT}/sources/android/support/include \
-	-I${NDK_ROOT}/sources/android/cpufeatures -I${LIMBO_JNI_ROOT}/compat " \
-	LDFLAGS="$(ARCH_LD_FLAGS) $(SYS_ROOT) \
-	-L${LIMBO_JNI_ROOT}/../obj/local/$(APP_ABI) -lc -llog \
-	-lcompat-limbo "
+deps: deps-libffi deps-pcre2 deps-pixman deps-glib deps-slirp deps-epoxy
+	$(INSTALL_DEPS_LIBS)
 
-pixman: ndk
-	cd $(LIMBO_JNI_ROOT)/pixman/pixman && $(MAKE) -j $(BUILD_THREADS) \
-	CFLAGS="$(ARCH_CFLAGS) -I$(NDK_INCLUDE)  -I${SYSROOT}/usr/include \
-	$(SYS_ROOT) -I${NDK_ROOT}/sources/android/support/include \
-	$(NDK_SYSROOT_INC) \
-	$(NDK_SYSROOT_ARCH_INC) \
-	-I${NDK_ROOT}/sources/android/cpufeatures -I${LIMBO_JNI_ROOT}/compat " \
-	LDFLAGS="$(ARCH_LD_FLAGS) $(SYS_ROOT) \
-	-L${LIMBO_JNI_ROOT}/../obj/local/$(APP_ABI) -lc -llog \
-	-lcompat-limbo "
-	$(INSTALL_PIXMAN_LIBS)
+# ---------------------------------------------------------------------------
+# QEMU
+# ---------------------------------------------------------------------------
+# The toolchain variables above are exported for ndk-build; QEMU must not see
+# them or it would use the bare NDK clang (no --target) instead of the
+# aarch64-linux-android wrapper derived from --cross-prefix.
+QEMU_CONFIGURE_ENV=env -u CC -u CXX -u CPP -u AR -u AS -u LD -u NM -u RANLIB \
+	-u STRIP -u OBJCOPY -u CFLAGS -u CPPFLAGS -u LDFLAGS -u CXXFLAGS \
+	PKG_CONFIG_PATH=$(DEPS_PREFIX)/lib/pkgconfig \
+	PKG_CONFIG_LIBDIR=$(DEPS_PREFIX)/lib/pkgconfig
 
-clean-pixman:
-	-find $(LIMBO_JNI_ROOT)/pixman -name "*.lo" -exec rm -rf {} \;
-	-cd $(LIMBO_JNI_ROOT)/pixman && $(MAKE) distclean
-	-cd $(LIMBO_JNI_ROOT)/pixman && $(MAKE) clean
+config-qemu:
+	cd $(LIMBO_JNI_ROOT)/qemu && $(QEMU_CONFIGURE_ENV) ./configure $(QEMU_CONFIGURE_FLAGS)
+	# ThinLTO: the TCG engine is a pile of small cross-file helpers, letting the
+	# linker inline them removes a measurable amount of call overhead.
+	cd $(QEMU_BUILD_DIR) && ./pyvenv/bin/meson configure . -Db_lto=true
 
-_qemu: ndk
-	cd $(LIMBO_JNI_ROOT)/qemu && $(MAKE) all -j $(BUILD_THREADS) BUILD_GUEST=$(BUILD_GUEST) CFLAGS="$(ARCH_CFLAGS)"
-
-config-qemu: ndk
-	$(MAKE) -f $(LIMBO_JNI_ROOT)/android-config/android-qemu-config.mak
-
-clean-qemu:
-	-cd $(LIMBO_JNI_ROOT)/qemu && $(MAKE) distclean
-	-cd $(LIMBO_JNI_ROOT)/qemu && $(MAKE) clean
-	-rm $(NDK_PROJECT_PATH)/obj/local/arm64-v8a/libqemu-system-x86_64.a
-	-rm -rf ../assets/roms/* 
-	-rm -rf $(LIMBO_APP_X86)/assets/roms/*
-	-rm -rf $(LIMBO_APP_ARM)/assets/roms/*
-	-rm -rf $(LIMBO_APP_PPC)/assets/roms/*
-	-rm -rf $(LIMBO_APP_SPARC)/assets/roms/*
-
-config-deps: ndk config-ffi config-glib config-pixman
-
-deps: ndk ffi glib pixman 
-
-_build-qemu: ndk 
-	make _qemu
-	$(INSTALL_LIBS)
-	$(RENAME_TUNCTL)
-	$(RENAME_PARPROUTED)
+qemu: ndk config-qemu
+	ninja -C $(QEMU_BUILD_DIR) $(QEMU_TARGET)
+	$(INSTALL_DEPS_LIBS)
+	$(INSTALL_QEMU_LIB)
+	$(SYNC_LIBS_X86)
 	$(COPY_ROMS)
+	$(COPY_ROMS_EDK2)
 	$(COPY_KEYMAPS)
 	$(COPY_QEMU_VERSION)
 	$(COPY_RESOLV_CONF)
 
-qemu: ndk
-	make _build-qemu
-	make install
-
-install-common:
+install: qemu
 	$(CREATE_LIBSDIR)
-	$(INSTALL_LIBS)
-	$(STRIP_LIBS)
-	$(SYNC_LIBS)
-
-install:
-	make install-common
 	$(SYNC_LIBS_X86)
 	$(COPY_ASSETS_X86)
-	$(SYNC_LIBS_ARM)
-	$(COPY_ASSETS_ARM)
-	$(SYNC_LIBS_PPC)
-	$(COPY_ASSETS_PPC)
-	$(SYNC_LIBS_SPARC)
-	$(COPY_ASSETS_SPARC)
 
-limbo:
-	make ndk
-	make config-deps
-	make deps
-	make config-qemu
-	make qemu
-	make install
+limbo: ndk deps qemu install
 
-EXPORT_GUEST_ALL=export BUILD_GUEST=x86_64-softmmu,aarch64-softmmu,ppc64-softmmu,sparc-softmmu
+clean-deps:
+	-rm -rf $(MESON_BUILD_GLIB) $(MESON_BUILD_PIXMAN) $(MESON_BUILD_SLIRP) \
+		$(MESON_BUILD_LIBFFI) $(MESON_BUILD_PCRE2) $(MESON_BUILD_EPOXY) $(DEPS_PREFIX)
 
-#most common combinations
-all:
-	make distclean && $(EXPORT_GUEST_ALL) && export BUILD_HOST=arm64-v8a && make limbo
-	make distclean && $(EXPORT_GUEST_ALL) && export BUILD_HOST=armeabi-v7a && make limbo
-	make distclean && $(EXPORT_GUEST_ALL) && export BUILD_HOST=x86 && make limbo
-	make distclean && $(EXPORT_GUEST_ALL) && export BUILD_HOST=x86_64 && make limbo
+clean-qemu:
+	-rm -rf $(QEMU_BUILD_DIR)
+	-rm -rf ../assets/roms/*
+	-rm -rf $(LIMBO_APP_X86)/assets/roms/*
 
-ndk-gdb:
-	@echo APP_ABI=$(APP_ABI)
-	$(COPY_GDB_SETUP_LIBS)
-	$(ndkgdb) --attach $(PKG_NAME) --verbose -t
-
-distclean: clean-qemu clean-ffi clean-glib clean-pixman
-
-clean: 
-	make clean-qemu 
-	make clean-ffi 
-	make clean-glib 
-	make clean-pixman
-	make clean-ndk
-	-find . -name "*.d" -exec rm -rf {} \;
-	-find . -name "*.a" -exec rm -rf {} \;
-	-find . -name "*.o" -exec rm -rf {} \;
-	-find . -name "*.so" -exec rm -rf {} \;
-	$(MAKE) createdirs
-	
-help:
-	@echo " Usage: export BUILD_GUEST=<emu-arch>-softmmu && export BUILD_HOST=<eabi> && make limbo"
-	@echo "  emu-arch (emulator): x86_64, aarch64, ppc64, sparc"
-	@echo "  eabi (device): armeabi-v7a, arm64-v8a, x86, x86_64"
-	@echo "  optional: export NDK_DEBUG=1 for debuggable binaries"
-	@echo " example: export BUILD_GUEST=x86_64-softmmu && export BUILD_HOST=armeabi-v7a && make limbo"
+clean: clean-ndk clean-deps clean-qemu

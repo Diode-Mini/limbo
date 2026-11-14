@@ -210,7 +210,21 @@ public class FileUtils {
                     String mode = "rw";
                     if (path.toLowerCase().endsWith(".iso"))
                         mode = "r";
-                    ParcelFileDescriptor pfd = LimboApplication.getInstance().getContentResolver().openFileDescriptor(uri, mode);
+                    ParcelFileDescriptor pfd;
+                    try {
+                        pfd = LimboApplication.getInstance().getContentResolver().openFileDescriptor(uri, mode);
+                    } catch (Exception rwError) {
+                        // Most document providers only grant read access, and
+                        // "rw" is rejected for them even though the URI was
+                        // picked with FLAG_GRANT_READ_URI_PERMISSION.
+                        if ("r".equals(mode)) {
+                            throw rwError;
+                        }
+                        pfd = LimboApplication.getInstance().getContentResolver().openFileDescriptor(uri, "r");
+                    }
+                    if (pfd == null) {
+                        throw new java.io.FileNotFoundException("openFileDescriptor returned null for " + npath);
+                    }
                     fd = pfd.getFd();
                     fds.put(fd, new FileInfo(path, npath, pfd));
                     Log.d(TAG, "Opening Content Uri: " + npath + ", FD: " + fd);
@@ -320,38 +334,85 @@ public class FileUtils {
     }
 
 
+    private static boolean loggingStarted = false;
+
+    /** Absolute path: Runtime.exec() does not look at the shell's PATH. */
+    private static final String LOGCAT_BIN = "/system/bin/logcat";
+
     public static void startLogging() {
         if (Config.logFilePath == null) {
-            Log.w(TAG, "Log file is not ready");
+            Config.logFilePath = LimboApplication.getInstance().getCacheDir()
+                    + "/" + Config.destLogFilename;
+        }
+        if (loggingStarted) {
             return;
         }
+        loggingStarted = true;
         Thread t = new Thread(new Runnable() {
             public void run() {
                 FileOutputStream os = null;
-                File logFile = null;
                 try {
-                    logFile = new File(Config.logFilePath);
-                    if (logFile.exists()) {
-                        if (!logFile.delete()) {
-                            Log.w(TAG, "Could not delete previous log file!");
-                        }
+                    File logFile = new File(Config.logFilePath);
+                    if (logFile.exists() && !logFile.delete()) {
+                        Log.w(TAG, "Could not delete previous log file!");
                     }
-                    logFile.createNewFile();
-                    Runtime.getRuntime().exec("logcat -c");
-                    Process process = Runtime.getRuntime().exec("logcat v main");
-                    os = new FileOutputStream(logFile);
-                    BufferedReader bufferedReader = new BufferedReader(new InputStreamReader(process.getInputStream()));
 
-                    StringBuilder log = new StringBuilder("");
-                    String line = "";
-                    while ((line = bufferedReader.readLine()) != null) {
-                        log.setLength(0);
-                        log.append(line).append("\n");
-                        os.write(log.toString().getBytes("UTF-8"));
+                    /* Collect this process only.  QEMU writes through the
+                     * "QEMU" tag from inside the app process; copying the
+                     * whole main buffer buried those lines under every other
+                     * app on the system within seconds. */
+                    Process process = Runtime.getRuntime().exec(new String[]{
+                            LOGCAT_BIN, "-b", "main", "-v", "threadtime",
+                            "--pid=" + android.os.Process.myPid()});
+
+                    os = new FileOutputStream(logFile);
+                    BufferedReader out = new BufferedReader(
+                            new InputStreamReader(process.getInputStream()));
+                    BufferedReader err = new BufferedReader(
+                            new InputStreamReader(process.getErrorStream()));
+
+                    /* Keep the file from growing without bound during a long
+                     * session; the newest lines are the useful ones. */
+                    final long maxBytes = 4L * 1024 * 1024;
+                    long written = 0;
+                    String line;
+                    while ((line = out.readLine()) != null) {
+                        byte[] bytes = (line + "\n").getBytes("UTF-8");
+                        if (written + bytes.length > maxBytes) {
+                            os.flush();
+                            os.close();
+                            os = new FileOutputStream(logFile);
+                            written = 0;
+                        }
+                        os.write(bytes);
                         os.flush();
+                        written += bytes.length;
+                    }
+
+                    /* logcat is gone.  Say why instead of leaving View Log
+                     * blank: a refused or missing collector used to look
+                     * exactly like "the VM printed nothing". */
+                    try {
+                        int code = process.waitFor();
+                        String why = err.readLine();
+                        String note = "limbo: logcat stopped (exit=" + code + ")"
+                                + (why != null ? ": " + why : "")
+                                + ", " + written + " bytes collected";
+                        os.write((note + "\n").getBytes("UTF-8"));
+                        os.flush();
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
                     }
                 } catch (IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "logcat collector failed: " + e);
+                    try {
+                        if (os != null) {
+                            String note = "limbo: could not start logcat collector: " + e + "\n";
+                            os.write(note.getBytes("UTF-8"));
+                            os.flush();
+                        }
+                    } catch (IOException ignored) {
+                    }
                 } finally {
                     try {
                         if (os != null) {
@@ -359,12 +420,9 @@ public class FileUtils {
                             os.close();
                         }
                     } catch (IOException e) {
-
                         e.printStackTrace();
                     }
-
                 }
-
             }
         });
         t.setName("LimboLogger");
@@ -630,29 +688,5 @@ public class FileUtils {
             this.path = path;
             this.pfd = pfd;
         }
-    }
-
-    public static String createImgFromTemplate(Context context, String templateImage, String destImage, FileType imgType) {
-
-        String imagesDir = LimboSettingsManager.getImagesDir(context);
-        String displayName = null;
-        String filePath = null;
-        if (imagesDir.startsWith("content://")) {
-            Uri imagesDirUri = Uri.parse(imagesDir);
-            Uri fileCreatedUri = FileInstaller.installImageTemplateToSDCard(context, templateImage,
-                    imagesDirUri, "hdtemplates", destImage);
-            if (fileCreatedUri != null) {
-                displayName = FileUtils.getFullPathFromDocumentFilePath(fileCreatedUri.toString());
-                filePath = fileCreatedUri.toString();
-            }
-        } else {
-            filePath = FileInstaller.installImageTemplateToExternalStorage(context, templateImage, imagesDir, "hdtemplates", destImage);
-            displayName = filePath;
-        }
-        if (displayName != null) {
-            ToastUtils.toastShort(context, context.getString(R.string.ImageCreated) + ": " + displayName);
-            return filePath;
-        }
-        return null;
     }
 }

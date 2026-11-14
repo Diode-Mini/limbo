@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from Adwaita symbolic (GNOME), CC-BY-SA 3.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:pathData="M3.5 2h9c.828125 0 1.5.671875 1.5 1.5v9c0 .828125-.671875 1.5-1.5 1.5h-9c-.828125 0-1.5-.671875-1.5-1.5v-9C2 2.671875 2.671875 2 3.5 2m0 0"
+        android:fillColor="#e6e6e6" />
+</vector>

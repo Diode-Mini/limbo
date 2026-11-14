@@ -6,17 +6,17 @@
 #NDK_ROOT = /home/dev/tools/ndk/android-ndk-r14b
 #USE_GCC?=true
 # Or use r23 with clang 
-NDK_ROOT ?= /home/dev/tools/ndk/android-ndk-r23b
+NDK_ROOT ?= /root/android-sdk/ndk/28.2.13676358
 USE_GCC?=false
 
 ### the ndk api should be the same as the minSdkVersion in your AndroidManifest.xml 
-NDK_PLATFORM_API=21
+NDK_PLATFORM_API=29
 
 # Set to true if you use platform-21 or above
 USE_NDK_PLATFORM21 ?= true
 
 # Set to true if you use platform-26 or above
-USE_NDK_PLATFORM26 ?= false
+USE_NDK_PLATFORM26 ?= true
 
 # Optimization, generally it is better set to false when debugging
 USE_OPTIMIZATION ?= true
@@ -35,7 +35,7 @@ NDK_ENV ?= linux-x86_64
 #NDK_ENV ?= darwin-x86
 
 # Build threads (make -j ?) makes building faster
-BUILD_THREADS ?= 3
+BUILD_THREADS ?= 8
 
 ############## QEMU Host and Guest
 

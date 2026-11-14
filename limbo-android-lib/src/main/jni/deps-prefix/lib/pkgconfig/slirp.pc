@@ -1,0 +1,10 @@
+prefix=/root/limbo/limbo-android-lib/src/main/jni/deps-prefix
+includedir=${prefix}/include
+libdir=${prefix}/lib
+
+Name: slirp
+Description: User-space network stack
+Version: 4.9.1
+Requires: glib-2.0
+Libs: -L${libdir} -lslirp
+Cflags: -I${includedir}/slirp

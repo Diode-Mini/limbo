@@ -40,11 +40,15 @@ public class Machine extends Observable {
     private int cpuNum = 1;
     private int memory = 128;
     private int enableMTTCG;
-    private int enableKVM;
+    // Hardware acceleration is the default; VMExecutor falls back to TCG when
+    // /dev/kvm is not usable on the device.
+    private int enableKVM = 1;
     private int disableACPI = 0;
     private int disableHPET = 0;
     private int disableFdBootChk = 0;
-    private int disableTSC = 1; //disabling TSC by default
+    // TSC stays enabled: disabling it only helps a handful of ancient guests
+    // and silently costs performance everywhere else.
+    private int disableTSC = 0;
     // Storage
     private String hdaImagePath;
     private String hdbImagePath;
@@ -59,14 +63,19 @@ public class Machine extends Observable {
     private String sharedFolderPath;
     //Removable devices
     private boolean enableCDROM;
+    private boolean enableCD2;
     private boolean enableFDA;
     private boolean enableFDB;
     private boolean enableSD;
     private String cdImagePath;
+    private String cd2ImagePath;
     private String fdaImagePath;
     private String fdbImagePath;
     private String sdImagePath;
-    private String cdInterface = "ide";
+    private String cdInterface = MachineInterface.IDE;
+    private String cd2Interface = MachineInterface.IDE;
+    /** USB host controller device model, or "none" to leave it to QEMU. */
+    private String usbController = "none";
     // Default Settings
     private String bootDevice = "Default";
     private String kernel;
@@ -79,8 +88,17 @@ public class Machine extends Observable {
     private String hostFwd;
     //display
     private String vga = "std";
+    // Video memory in MB. 0 means "leave QEMU's default alone", which is what
+    // machines created before this option existed get.
+    private int vgaMemory = 0;
+    //bios / firmware
+    private String bios = ArchDefinitions.BIOS_AUTO;
     //sound
     private String soundCard = null;
+    // Guest microphone. Off by default: opening a capture device needs
+    // RECORD_AUDIO, and on Android 12+ a failing capture stream costs the VM a
+    // visible stall, so the input voice is only created when asked for.
+    private boolean microphone = false;
     //extra qemu params
     private String extraParams;
     private int paused;
@@ -410,6 +428,54 @@ public class Machine extends Observable {
         }
     }
 
+    public boolean isEnableCD2() {
+        return enableCD2;
+    }
+
+    void setEnableCD2(boolean enableCD2) {
+        if (this.enableCD2 != enableCD2) {
+            this.enableCD2 = enableCD2;
+            setChanged();
+            notifyChanged(MachineProperty.OTHER, enableCD2);
+        }
+    }
+
+    public String getCd2ImagePath() {
+        return cd2ImagePath;
+    }
+
+    void setCd2ImagePath(String cd2ImagePath) {
+        if (this.cd2ImagePath == null || !this.cd2ImagePath.equals(cd2ImagePath)) {
+            this.cd2ImagePath = cd2ImagePath;
+            setChanged();
+            notifyChanged(MachineProperty.CDROM2, cd2ImagePath);
+        }
+    }
+
+    public String getCD2Interface() {
+        return cd2Interface;
+    }
+
+    void setCd2Interface(String mediaInterface) {
+        if (this.cd2Interface == null || !this.cd2Interface.equals(mediaInterface)) {
+            this.cd2Interface = mediaInterface;
+            setChanged();
+            notifyChanged(MachineProperty.CDROM2_INTERFACE, mediaInterface);
+        }
+    }
+
+    public String getUsbController() {
+        return usbController;
+    }
+
+    void setUsbController(String usbController) {
+        if (this.usbController == null || !this.usbController.equals(usbController)) {
+            this.usbController = usbController;
+            setChanged();
+            notifyChanged(MachineProperty.USB_CONTROLLER, usbController);
+        }
+    }
+
     public String getFdaImagePath() {
         return fdaImagePath;
     }
@@ -570,10 +636,41 @@ public class Machine extends Observable {
     void setVga(String vga) {
         if (this.vga == null || !this.vga.equals(vga)) {
             this.vga = vga;
+            // A size that the new adapter cannot take would make QEMU abort,
+            // so drop it and let the adapter use its own default.
+            VgaMemory.Support support = VgaMemory.of(vga);
+            if (vgaMemory != 0 && (support == null || !support.accepts(vgaMemory)))
+                setVgaMemory(0);
             setChanged();
             notifyChanged(MachineProperty.VGA, vga);
         }
 
+    }
+
+    public int getVgaMemory() {
+        return vgaMemory;
+    }
+
+    void setVgaMemory(int megabytes) {
+        if (this.vgaMemory != megabytes) {
+            this.vgaMemory = megabytes;
+            setChanged();
+            notifyChanged(MachineProperty.VGA_MEMORY, megabytes);
+        }
+    }
+
+    public String getBios() {
+        // Machines created before the BIOS option existed have no value
+        // stored; letting QEMU choose is the sane default.
+        return (bios != null && !bios.isEmpty()) ? bios : ArchDefinitions.BIOS_AUTO;
+    }
+
+    void setBios(String bios) {
+        if (this.bios == null || !this.bios.equals(bios)) {
+            this.bios = bios;
+            setChanged();
+            notifyChanged(MachineProperty.BIOS, bios);
+        }
     }
 
     public String getExtraParams() {
@@ -614,7 +711,7 @@ public class Machine extends Observable {
     }
 
     public boolean hasRemovableDevices() {
-        return enableCDROM || enableFDA || enableFDB || enableSD;
+        return enableCDROM || enableCD2 || enableFDA || enableFDB || enableSD;
     }
 
     void setDefaults() {
@@ -623,7 +720,6 @@ public class Machine extends Observable {
             cpu = "n270";
             machineType = "pc";
             networkCard = "Default";
-            disableTSC = 1;
         } else if (LimboApplication.arch == Config.Arch.arm || LimboApplication.arch == Config.Arch.arm64) {
             arch = "ARM";
             machineType = "versatilepb";
@@ -650,6 +746,20 @@ public class Machine extends Observable {
             this.soundCard = soundCard;
             setChanged();
             notifyChanged(MachineProperty.SOUNDCARD, soundCard);
+        }
+    }
+
+    public boolean getMicrophone() {
+        return microphone;
+    }
+
+    void setMicrophone(boolean enabled) {
+        if (this.microphone != enabled) {
+            this.microphone = enabled;
+            setChanged();
+            // Persistence expects an Integer for boolean columns, same as the
+            // other on/off properties.
+            notifyChanged(MachineProperty.MICROPHONE, enabled ? 1 : 0);
         }
     }
 
@@ -699,7 +809,7 @@ public class Machine extends Observable {
     }
 
     public enum FileType {
-        CDROM, FDA, FDB, SD,
+        CDROM, CDROM2, FDA, FDB, SD,
         HDA, HDB, HDC, HDD, SHARED_DIR,
         KERNEL, INITRD,
         EXPORT_DIR, IMAGE_DIR, LOG_DIR, IMPORT_FILE, IMPORT_BIOS_FILE

@@ -40,7 +40,7 @@ import java.util.Observer;
 public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatabase, Observer {
     private static final String TAG = "MachineOpenHelper";
 
-    private static final int DATABASE_VERSION = 16;
+    private static final int DATABASE_VERSION = 20;
     private static final String DATABASE_NAME = "LIMBO";
     private static final String MACHINE_TABLE_NAME = "machines";
 
@@ -56,7 +56,13 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
             + MachineProperty.HOSTFWD.name() + " TEXT, " + MachineProperty.GUESTFWD.name() + " TEXT, " + MachineProperty.UI.name() + " TEXT, " + MachineProperty.DISABLE_TSC.name() + " INTEGER, "
             + MachineProperty.MOUSE.name() + " TEXT, " + MachineProperty.KEYBOARD.name() + " TEXT, " + MachineProperty.ENABLE_MTTCG.name() + " INTEGER, " + MachineProperty.ENABLE_KVM.name() + " INTEGER , "
             + MachineProperty.HDA_INTERFACE.name() + " TEXT, " + MachineProperty.HDB_INTERFACE.name() + " TEXT, " + MachineProperty.HDC_INTERFACE.name() + " TEXT, " + MachineProperty.HDD_INTERFACE.name() + " TEXT , "
-            + MachineProperty.CDROM_INTERFACE.name() + " TEXT "
+            + MachineProperty.CDROM_INTERFACE.name() + " TEXT , "
+            + MachineProperty.BIOS.name() + " TEXT, "
+            + MachineProperty.CDROM2.name() + " TEXT, "
+            + MachineProperty.CDROM2_INTERFACE.name() + " TEXT, "
+            + MachineProperty.USB_CONTROLLER.name() + " TEXT, "
+            + MachineProperty.VGA_MEMORY.name() + " INTEGER, "
+            + MachineProperty.MICROPHONE.name() + " INTEGER "
             + ");";
 
     private static MachineOpenHelper sInstance;
@@ -159,6 +165,24 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
             db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.HDD_INTERFACE + " TEXT;");
             db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.CDROM_INTERFACE + " TEXT;");
         }
+
+        if (newVersion >= 17 && oldVersion <= 16) {
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.BIOS + " TEXT;");
+        }
+
+        if (newVersion >= 18 && oldVersion <= 17) {
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.CDROM2 + " TEXT;");
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.CDROM2_INTERFACE + " TEXT;");
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.USB_CONTROLLER + " TEXT;");
+        }
+
+        if (newVersion >= 19 && oldVersion <= 18) {
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.VGA_MEMORY + " INTEGER;");
+        }
+
+        if (newVersion >= 20 && oldVersion <= 19) {
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.MICROPHONE + " INTEGER;");
+        }
     }
 
     public synchronized int insertMachine(Machine machine) {
@@ -181,6 +205,11 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
         stateValues.put(MachineProperty.HDD_INTERFACE.name(), machine.getHddInterface());
         stateValues.put(MachineProperty.CDROM.name(), machine.getCdImagePath());
         stateValues.put(MachineProperty.CDROM_INTERFACE.name(), machine.getCDInterface());
+        stateValues.put(MachineProperty.CDROM2.name(), machine.getCd2ImagePath());
+        stateValues.put(MachineProperty.CDROM2_INTERFACE.name(), machine.getCD2Interface());
+        stateValues.put(MachineProperty.USB_CONTROLLER.name(), machine.getUsbController());
+        stateValues.put(MachineProperty.VGA_MEMORY.name(), machine.getVgaMemory());
+        stateValues.put(MachineProperty.MICROPHONE.name(), machine.getMicrophone() ? 1 : 0);
         stateValues.put(MachineProperty.FDA.name(), machine.getFdaImagePath());
         stateValues.put(MachineProperty.FDB.name(), machine.getFdbImagePath());
         stateValues.put(MachineProperty.SHARED_FOLDER.name(), machine.getSharedFolderPath());
@@ -189,6 +218,7 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
         stateValues.put(MachineProperty.NETCONFIG.name(), machine.getNetwork());
         stateValues.put(MachineProperty.NICCONFIG.name(), machine.getNetworkCard());
         stateValues.put(MachineProperty.VGA.name(), machine.getVga());
+        stateValues.put(MachineProperty.BIOS.name(), machine.getBios());
         stateValues.put(MachineProperty.DISABLE_ACPI.name(), machine.getDisableAcpi());
         stateValues.put(MachineProperty.DISABLE_HPET.name(), machine.getDisableHPET());
         stateValues.put(MachineProperty.DISABLE_TSC.name(), machine.getDisableTSC());
@@ -267,7 +297,9 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 + MachineProperty.HOSTFWD + " , " + MachineProperty.GUESTFWD + " , " + MachineProperty.UI + ", " + MachineProperty.DISABLE_TSC + ", "
                 + MachineProperty.MOUSE + ", " + MachineProperty.KEYBOARD + ", " + MachineProperty.ENABLE_MTTCG + ", " + MachineProperty.ENABLE_KVM + ", "
                 + MachineProperty.HDA_INTERFACE + ", " + MachineProperty.HDB_INTERFACE + ", " + MachineProperty.HDC_INTERFACE + ", " + MachineProperty.HDD_INTERFACE + ", "
-                + MachineProperty.CDROM_INTERFACE + " "
+                + MachineProperty.CDROM_INTERFACE + ", " + MachineProperty.BIOS + ", "
+                + MachineProperty.CDROM2 + ", " + MachineProperty.CDROM2_INTERFACE + ", " + MachineProperty.USB_CONTROLLER + ", "
+                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + " "
                 + " from " + MACHINE_TABLE_NAME
                 + " where " + MachineProperty.STATUS + " in ( " + Config.STATUS_CREATED + " , " + Config.STATUS_PAUSED + " "
                 + " ) " + " and " + MachineProperty.MACHINE_NAME + "=\"" + machine + "\"" + ";";
@@ -335,6 +367,21 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
             myMachine.setHdcInterface(cur.getString(42));
             myMachine.setHddInterface(cur.getString(43));
             myMachine.setCdInterface(cur.getString(44));
+            String bios = cur.getString(45);
+            if (bios != null && !bios.isEmpty())
+                myMachine.setBios(bios);
+
+            myMachine.setCd2ImagePath(cur.getString(46));
+            if (myMachine.getCd2ImagePath() != null)
+                myMachine.setEnableCD2(true);
+            String cd2Interface = cur.getString(47);
+            if (cd2Interface != null && !cd2Interface.isEmpty())
+                myMachine.setCd2Interface(cd2Interface);
+            String usbController = cur.getString(48);
+            if (usbController != null && !usbController.isEmpty())
+                myMachine.setUsbController(usbController);
+            myMachine.setVgaMemory(cur.getInt(49));
+            myMachine.setMicrophone(cur.getInt(50) != 0);
         }
         cur.close();
 
@@ -383,8 +430,10 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 + MachineProperty.SHARED_FOLDER + " , " + MachineProperty.SHARED_FOLDER_MODE + " , " + MachineProperty.EXTRA_PARAMS + " , "
                 + MachineProperty.HOSTFWD + " , " + MachineProperty.GUESTFWD + " , " + MachineProperty.UI + ", " + MachineProperty.DISABLE_TSC + ", "
                 + MachineProperty.MOUSE + ", " + MachineProperty.KEYBOARD + ", " + MachineProperty.ENABLE_MTTCG + ", " + MachineProperty.ENABLE_KVM +", "
-                + MachineProperty.HDA_INTERFACE + ", " + MachineProperty.HDB_INTERFACE + ", " + MachineProperty.HDC_INTERFACE + ", " + MachineProperty.HDD_INTERFACE + " "
-                + MachineProperty.CDROM_INTERFACE +" "
+                + MachineProperty.HDA_INTERFACE + ", " + MachineProperty.HDB_INTERFACE + ", " + MachineProperty.HDC_INTERFACE + ", " + MachineProperty.HDD_INTERFACE + ", "
+                + MachineProperty.CDROM_INTERFACE + ", " + MachineProperty.BIOS + ", "
+                + MachineProperty.CDROM2 + ", " + MachineProperty.CDROM2_INTERFACE + ", " + MachineProperty.USB_CONTROLLER + ", "
+                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + " "
                 // Table
                 + " from " + MACHINE_TABLE_NAME + " order by 1; ";
 

@@ -27,7 +27,7 @@
             android:layout_gravity="center_horizontal"
             android:gravity="center_horizontal"
             android:padding="10dp"
-            android:text="Board"
+            android:text="@string/tab_board"
             android:textSize="20sp"
             android:textStyle="bold" />
 
@@ -70,7 +70,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:text="Machine Type:"
+                android:text="@string/label_machine_type"
                 android:textSize="15sp" />
 
             <Spinner
@@ -103,7 +103,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:text="CPU Model: "
+                android:text="@string/label_cpu_model"
                 android:textSize="15sp" />
 
             <Spinner
@@ -130,7 +130,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:text="CPU Cores: "
+                android:text="@string/label_cpu_cores"
                 android:textSize="15sp" />
 
             <Spinner
@@ -157,7 +157,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:text="RAM Memory (MB) "
+                android:text="@string/label_ram"
                 android:textSize="15sp" />
 
             <Spinner
@@ -198,7 +198,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="right|center_vertical"
                     android:gravity="right|center_vertical"
-                    android:text="Enable  MTTCG"
+                    android:text="@string/enableMTTCG"
                     android:textSize="15sp" />
 
                 <CheckBox
@@ -210,32 +210,6 @@
             </LinearLayout>
 
 
-            <LinearLayout
-                android:id="@+id/kvml"
-                android:layout_width="fill_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="right|center_vertical"
-                android:layout_weight="1"
-                android:gravity="right|center_vertical"
-                android:orientation="horizontal"
-                android:padding="5dp">
-
-                <TextView
-                    android:id="@+id/enablekvmstr"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="right|center_vertical"
-                    android:gravity="right|center_vertical"
-                    android:text="Enable KVM"
-                    android:textSize="15sp" />
-
-                <CheckBox
-                    android:id="@+id/enablekvmval"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="right|center_vertical"
-                    android:gravity="right|center_vertical" />
-            </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
@@ -260,39 +234,11 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="right|center_vertical"
                     android:gravity="right|center_vertical"
-                    android:text="Disable HPET"
+                    android:text="@string/disable_hpet"
                     android:textSize="15sp" />
 
                 <CheckBox
                     android:id="@+id/hpetval"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="right|center_vertical"
-                    android:gravity="right|center_vertical" />
-            </LinearLayout>
-
-
-            <LinearLayout
-                android:id="@+id/tscl"
-                android:layout_width="fill_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="right|center_vertical"
-                android:layout_weight="1"
-                android:gravity="right|center_vertical"
-                android:orientation="horizontal"
-                android:padding="5dp">
-
-                <TextView
-                    android:id="@+id/tscStr"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="right|center_vertical"
-                    android:gravity="right|center_vertical"
-                    android:text="Disable TSC"
-                    android:textSize="15sp" />
-
-                <CheckBox
-                    android:id="@+id/tscval"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="right|center_vertical"
@@ -323,7 +269,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="right|center_vertical"
                     android:gravity="right|center_vertical"
-                    android:text="Disable ACPI"
+                    android:text="@string/disable_acpi"
                     android:textSize="15sp" />
 
                 <CheckBox

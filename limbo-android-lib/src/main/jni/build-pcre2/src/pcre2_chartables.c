@@ -1,0 +1,1 @@
+/root/limbo/limbo-android-lib/src/main/jni/build-pcre2/../pcre2/src/pcre2_chartables.c.dist

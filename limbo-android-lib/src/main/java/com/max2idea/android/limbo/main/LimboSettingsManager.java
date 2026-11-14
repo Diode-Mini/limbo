@@ -256,13 +256,23 @@ public class LimboSettingsManager extends PreferenceActivity {
     }
 
     public static boolean getEnableAaudio(Context activity) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
-        return prefs.getBoolean("enableAaudio", false);
+        // LIMBO: AAudio is the only audio backend we ship, so it is always on.
+        // The preference is gone from the UI on purpose.
+        return true;
     }
 
     public static String getDiskCache(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         return prefs.getString("diskCachePref", context.getString(R.string.Default));
+    }
+
+    /**
+     * Texture filtering used when the VM framebuffer is scaled to the screen.
+     * One of "nearest", "linear" (default) or "anisotropic".
+     */
+    public static String getSDLScaleMode(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        return prefs.getString("sdlScaleMode", "linear");
     }
 
     @Override
@@ -289,6 +299,47 @@ public class LimboSettingsManager extends PreferenceActivity {
                     }
                 });
 
+        setupDiskCacheWarning();
+    }
+
+    /**
+     * cache=unsafe is the only disk cache mode QEMU will not flush on its own:
+     * on an unclean shutdown the guest filesystem can be left corrupted. Ask
+     * before switching, and stay on the previous value unless the user accepts.
+     */
+    private void setupDiskCacheWarning() {
+        final android.preference.ListPreference pref =
+                (android.preference.ListPreference) getPreferenceManager().findPreference("diskCachePref");
+        if (pref == null)
+            return;
+        pref.setOnPreferenceChangeListener(
+                new android.preference.Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(android.preference.Preference preference,
+                                                      Object newValue) {
+                        if (!"unsafe".equals(newValue))
+                            return true;
+                        // Returning false keeps the old value; we set the new one
+                        // ourselves once the user accepts, so a cancel is a no-op.
+                        confirmUnsafeDiskCache(pref);
+                        return false;
+                    }
+                });
+    }
+
+    private void confirmUnsafeDiskCache(final android.preference.ListPreference pref) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.cacheUnsafeTitle)
+                .setMessage(R.string.cacheUnsafeMessage)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.cacheUnsafeContinue,
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                pref.setValue("unsafe");
+                            }
+                        })
+                .show();
     }
 
     public void addPrefs() {
@@ -297,8 +348,7 @@ public class LimboSettingsManager extends PreferenceActivity {
             addPreferencesFromResource(R.xml.software_updates);
         if(Config.enableImmersiveMode)
             addPreferencesFromResource(R.xml.immersive);
-        if (Build.VERSION.SDK_INT >= 26)
-            addPreferencesFromResource(R.xml.aaudio);
+        // LIMBO: the "Enable Aaudio" preference has been removed, AAudio is mandatory
     }
 
     public void promptVNCPass(final Activity activity) {

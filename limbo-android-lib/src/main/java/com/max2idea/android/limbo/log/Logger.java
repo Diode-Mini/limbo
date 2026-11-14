@@ -156,14 +156,45 @@ public class Logger {
         alertDialog.show();
     }
 
+    /** Read only the tail of the log: a VM left running for hours can produce
+     *  a file far too large to load into a StringBuilder. */
+    private static String readLogTail(java.io.File file, int maxBytes) {
+        if (file == null || !file.exists())
+            return "";
+        java.io.RandomAccessFile raf = null;
+        try {
+            raf = new java.io.RandomAccessFile(file, "r");
+            long len = raf.length();
+            long start = Math.max(0, len - maxBytes);
+            raf.seek(start);
+            byte[] buf = new byte[(int) (len - start)];
+            raf.readFully(buf);
+            String text = new String(buf, "UTF-8");
+            if (start > 0) {
+                int nl = text.indexOf('\n');
+                if (nl >= 0)
+                    text = text.substring(nl + 1);
+            }
+            return text;
+        } catch (Exception ex) {
+            Log.w(TAG, "Could not read log tail: " + ex.getMessage());
+            return "";
+        } finally {
+            if (raf != null) {
+                try {
+                    raf.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
     public static void viewLimboLog(final Activity activity) {
 
-        String contents = FileUtils.getFileContents(Config.logFilePath);
-
-        if (contents.length() > 50 * 1024)
-            contents = contents.substring(0, 25 * 1024)
-                            + "\n.....\n" +
-                            contents.substring(contents.length() - 25 * 1024);
+        if (Config.logFilePath == null) {
+            setupLogFile("/" + Config.destLogFilename);
+        }
+        String contents = readLogTail(new File(Config.logFilePath), 256 * 1024);
 
         final Spannable contentsFormatted = formatAndroidLog(contents);
 

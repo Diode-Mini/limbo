@@ -1,0 +1,8 @@
+src/aarch64/sysv.lo: ../libffi/src/aarch64/sysv.S fficonfig.h \
+  include/ffi.h include/ffitarget.h ../libffi/include/ffi_cfi.h \
+  ../libffi/src/aarch64/internal.h
+fficonfig.h:
+include/ffi.h:
+include/ffitarget.h:
+../libffi/include/ffi_cfi.h:
+../libffi/src/aarch64/internal.h:

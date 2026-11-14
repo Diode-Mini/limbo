@@ -1,42 +1,77 @@
 apply plugin: 'com.android.application'
 
 android {
-    compileSdkVersion 29
-    buildToolsVersion '29.0.3'
+    namespace = 'com.limbo.emu.main'
+    compileSdk = 36
 
     defaultConfig {
-        applicationId "com.limbo.emu.main"
-        minSdkVersion 21
-        targetSdkVersion 29
-        ndk { abiFilters "armeabi-v7a","arm64-v8a", "x86", "x86_64" }
+        applicationId = "com.limbo.emu.main.arc"
+        minSdk = 29
+        targetSdk = 29
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
     }
+
     buildTypes {
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
-        debug {
-            jniDebuggable true
-        }
-    }
-    lintOptions {
-        abortOnError false
-        disable 'MissingTranslation'
     }
 
+    // qemu-img is packaged as libqemuimg.so and executed as a real process.
+    // With the default (extractNativeLibs=false) the libraries stay inside the
+    // APK and there is no file to exec, so force the legacy packaging that
+    // unpacks everything into /data/app/<pkg>/lib/arm64 at install time.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    // Native libraries built by the Limbo chain (make qemu) are packaged here
     sourceSets {
         main {
             jniLibs.srcDirs = ['src/main/jniLibs']
         }
     }
+}
 
+// Stamp every APK with the build time (minute resolution). Two builds in the
+// same minute would otherwise overwrite each other and the file on disk could
+// not be matched to the binary actually installed on the device.
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def stamp = new Date().format('yyyy-MM-dd-HH-mm')
+        variant.outputs.each { output ->
+            output.outputFileName.set("Limbo-Arc-${variant.buildType}-${stamp}.apk")
+        }
+    }
+}
+
+// Keep outputs/apk/<buildType> holding exactly one file: the APK from the most
+// recent build. Stamped names make old builds pile up, so drop everything but
+// the newest right after packaging. Failures here must never break the build.
+tasks.matching { it.name == 'assembleDebug' || it.name == 'assembleRelease' }.configureEach { t ->
+    t.doLast {
+        try {
+            def type = t.name.substring('assemble'.length()).toLowerCase()
+            def dir = project.layout.buildDirectory.dir("outputs/apk/${type}").get().asFile
+            def apks = dir.listFiles()?.findAll { it.name.endsWith('.apk') } ?: []
+            if (apks.size() > 1) {
+                def newest = apks.max { it.lastModified() }
+                apks.findAll { it != newest }.each { it.delete() }
+            }
+        } catch (Exception ignored) {
+        }
+    }
 }
 
 dependencies {
-//    implementation fileTree(include: ['*.jar,*.so'], dir: 'libs')
-    implementation fileTree(dir: 'libs', include: ['.jar','.so'])
-
-    implementation 'androidx.appcompat:appcompat:1.1.0'
-
+    implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation project(':limbo-android-lib')
+
+    // Memory leak detection, debug builds only (no code changes required,
+    // LeakCanary installs itself via its own ContentProvider).
+    debugImplementation 'com.squareup.leakcanary:leakcanary-android:2.14'
 }

@@ -27,10 +27,13 @@ import android.view.Gravity;
 
 import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.files.FileUtils;
+import com.max2idea.android.limbo.machine.ArchDefinitions;
 import com.max2idea.android.limbo.machine.MachineAction;
 import com.max2idea.android.limbo.machine.MachineController;
 import com.max2idea.android.limbo.machine.MachineExecutor;
+import com.max2idea.android.limbo.machine.MachineInterface;
 import com.max2idea.android.limbo.machine.MachineProperty;
+import com.max2idea.android.limbo.machine.VgaMemory;
 import com.max2idea.android.limbo.main.Config;
 import com.max2idea.android.limbo.main.LimboApplication;
 import com.max2idea.android.limbo.main.LimboSDLActivity;
@@ -38,27 +41,48 @@ import com.max2idea.android.limbo.main.LimboSettingsManager;
 import com.max2idea.android.limbo.qmp.QmpClient;
 import com.max2idea.android.limbo.toast.ToastUtils;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 
 /**
  * Class is used to start and stop the qemu process and communicate file descriptions, mouse,
  * and keyboard events.
  */
-class VMExecutor extends MachineExecutor {
+public class VMExecutor extends MachineExecutor {
     private static final String TAG = "VMExecutor";
 
-    private static final String cdDeviceName = "ide1-cd0";
+    /* The optical drives sit on drive index 2 and 3, but their block backend
+     * ids must not follow that index: the GUI talks to them by id, so the two
+     * names are fixed.  They used to be built as "limbo-cd" + index, which
+     * produced limbo-cd2/limbo-cd3 while the GUI asked for limbo-cd0 and QMP
+     * answered "device not found". */
+    private static final int CD_DRIVE_INDEX = 2;
+    private static final int CD2_DRIVE_INDEX = 3;
+    private static final String CD_DRIVE_PREFIX = "limbo-cd";
+    private static final String cdDeviceName = CD_DRIVE_PREFIX + "0";
+    private static final String cd2DeviceName = CD_DRIVE_PREFIX + "1";
     private static final String fdaDeviceName = "floppy0";
     private static final String fdbDeviceName = "floppy1";
     private static final String sdDeviceName = "sd0";
     private static int vm_width;
     private static int vm_height;
+    /** Controllers already emitted on the current command line, by qdev id. */
+    private final Set<String> createdControllers = new HashSet<>();
+    /** Next free AHCI port, shared by disks and optical drives. */
+    private int ahciPort;
     //TODO: make this a proper singleton but the views should not be able to access it
     private static VMExecutor mInstance;
 
@@ -83,7 +107,8 @@ class VMExecutor extends MachineExecutor {
     //JNI Methods
     private native String start(String storage_dir, String base_dir,
                                 String lib_filename, String lib_path,
-                                int sdl_scale_hint, Object[] params);
+                                int sdl_scale_hint, String log_path,
+                                Object[] params);
 
     private native String stop(int restart);
 
@@ -105,7 +130,83 @@ class VMExecutor extends MachineExecutor {
 
     public native void nativeRefreshScreen(int value);
 
-    public native void nativeEnableAaudio(int value, String aaudioLibName, String aaudioLibPath);
+    /**
+     * Creates a disk image using QEMU's own block layer, i.e. the same code
+     * path "qemu-img create" uses. Requires the QEMU shared object, which is
+     * loaded on demand. Any size and any format compiled into this build can
+     * be produced; no pre-made templates are involved.
+     *
+     * @param imagePath absolute path of the image to create
+     * @param format    QEMU format name: qcow2, vmdk, vdi, vpc, raw, ...
+     * @param sizeBytes virtual size in bytes
+     * @param options   driver options, e.g. "preallocation=metadata" (may be "")
+     * @return null on success, otherwise a message suitable for the user
+     */
+    public static String createDiskImage(String imagePath, String format,
+                                         long sizeBytes, String options) {
+        Context context = LimboApplication.getInstance();
+        String libDir = context.getApplicationInfo().nativeLibraryDir;
+        File exe = new File(libDir, QEMU_IMG);
+        if (!exe.isFile()) {
+            return "qemu-img was not packaged (" + exe.getAbsolutePath() + ")";
+        }
+        // The installer extracts native libraries with the executable bit set,
+        // but an in-place upgrade or a sideloaded install can leave it off.
+        if (!exe.canExecute() && !exe.setExecutable(true, false)) {
+            return "cannot execute " + exe.getAbsolutePath();
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(exe.getAbsolutePath());
+        cmd.add("create");
+        cmd.add("-f");
+        cmd.add(format);
+        if (options != null && !options.isEmpty()) {
+            cmd.add("-o");
+            cmd.add(options);
+        }
+        cmd.add(imagePath);
+        cmd.add(Long.toString(sizeBytes));
+
+        ProcessBuilder builder = new ProcessBuilder(cmd);
+        builder.redirectErrorStream(true);
+        // qemu-img links against glib & friends, which live next to it in the
+        // native library directory; the Android linker honours LD_LIBRARY_PATH.
+        builder.environment().put("LD_LIBRARY_PATH", libDir);
+        builder.environment().put("TMPDIR", context.getCacheDir().getAbsolutePath());
+        builder.environment().put("HOME", context.getFilesDir().getAbsolutePath());
+
+        StringBuilder output = new StringBuilder();
+        Process process;
+        try {
+            process = builder.start();
+        } catch (IOException e) {
+            return "cannot start qemu-img: " + e.getMessage();
+        }
+
+        // Read to EOF before waiting: the child prints at most a few lines, and
+        // draining first also means a full pipe can never deadlock us.
+        try {
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                output.append(line).append('\n');
+            }
+            reader.close();
+            int code = process.waitFor();
+            return code == 0 ? null : output.toString().trim();
+        } catch (IOException e) {
+            process.destroy();
+            return "qemu-img failed: " + e.getMessage();
+        } catch (InterruptedException e) {
+            process.destroy();
+            Thread.currentThread().interrupt();
+            return "qemu-img was interrupted";
+        }
+    }
+
+    private static final String QEMU_IMG = "libqemuimg.so";
 
     /**
      * Prints parameters in qemu format
@@ -127,7 +228,7 @@ class VMExecutor extends MachineExecutor {
         return null;
     }
 
-private String getQemuLibrary() {
+    private static String getQemuLibrary() {
         switch (LimboApplication.arch) {
             case x86:
                 return "libqemu-system-i386.so";
@@ -150,11 +251,6 @@ private String getQemuLibrary() {
         }
     }
 
-    private String getSaveStateName() {
-        String machineSaveDirectory = MachineController.getInstance().getMachineSaveDir();
-        return machineSaveDirectory + "/" + Config.stateFilename;
-    }
-
     private String[] prepareParams(Context context) throws Exception {
         ArrayList<String> paramsList = new ArrayList<>();
         paramsList.add(getQemuLibrary());
@@ -163,6 +259,7 @@ private String getQemuLibrary() {
         addDrives(paramsList);
         addRemovableDrives(paramsList);
         addBootOptions(paramsList);
+        addBiosOptions(paramsList);
         addGraphicsOptions(paramsList);
         addAudioOptions(paramsList);
         addNetworkOptions(paramsList);
@@ -179,16 +276,21 @@ private String getQemuLibrary() {
      * @param paramsList Existing parameter list to be passed to qemu
      */
     private void addStateOptions(ArrayList<String> paramsList) {
-        if (MachineController.getInstance().isPaused() && !getSaveStateName().equals("")) {
-            int fd_tmp = FileUtils.get_fd(getSaveStateName());
-            if (fd_tmp < 0) {
-                Log.e(TAG, "Error while getting fd for: " + getSaveStateName());
-            } else {
-                Log.d(TAG, "Retrieved fd: " + fd_tmp + " for: " + getSaveStateName());
-                paramsList.add("-incoming");
-                paramsList.add("fd:" + fd_tmp);
-            }
+        String machineName = getMachine() == null ? null : getMachine().getName();
+        if (!com.max2idea.android.limbo.machine.VmStateManager.isSaved(machineName)) {
+            // QEMU deleted the file after a previous successful restore;
+            // bring the SQLite flag back in sync. Never delete it from here.
+            com.max2idea.android.limbo.machine.VmStateManager.reconcileFlag(machineName);
+            return;
         }
+        java.io.File state = com.max2idea.android.limbo.machine.VmStateManager.getStateFile(machineName);
+        paramsList.add("-incoming");
+        paramsList.add("file:" + state.getAbsolutePath());
+        Log.d(TAG, "Restoring VM state from " + state.getAbsolutePath());
+        // QEMU itself removes the state file once the incoming stream has been
+        // fully loaded and the VM is confirmed running (migration/file.c).
+        // No fixed timer and no QMP polling: if the restore fails or is
+        // interrupted, the snapshot is kept so the next start can retry it.
     }
 
     private void addUIOptions(Context context, ArrayList<String> paramsList) {
@@ -231,26 +333,137 @@ private String getQemuLibrary() {
             paramsList.add(getMachine().getKeyboard());
         }
 
+        // The USB host controller is chosen in the advanced settings. The
+        // default ("none" internally, shown as "Default") adds no -device at
+        // all, so the machine type keeps the controller it builds in.
+        String usbController = getMachine().getUsbController();
+        if (usbController != null && !usbController.isEmpty()
+                && !usbController.equalsIgnoreCase("none")) {
+            paramsList.add("-device");
+            paramsList.add(usbController);
+        }
+
         if (getMachine().getMouse() != null && !getMachine().getMouse().equals("ps2")) {
-            paramsList.add("-usb");
             paramsList.add("-device");
             paramsList.add(getMachine().getMouse());
         }
     }
 
+    /**
+     * Splits the "extra params" box the way a shell would, so that
+     * <code>-device "foo,bar=baz qux"</code> keeps the quoted part as a single
+     * argv entry.  QEMU receives an argv array over JNI, so there is no shell
+     * to do this for us: a plain split(" ") used to hand "efg" to QEMU as a
+     * bare argument, which it then tried to open as a file.
+     *
+     * Supported: "..." and '...' quoting, \" \' \\ and backslash-space
+     * escapes.  A backslash in front of anything else is left as-is so that
+     * Windows-style paths such as C:\images\x.vhd survive untouched.
+     * An unterminated quote simply swallows the rest of the line instead of
+     * throwing, matching what users expect from a config box.
+     */
+    static List<String> splitExtraParams(String s) {
+        List<String> out = new ArrayList<>();
+        if (s == null) {
+            return out;
+        }
+        StringBuilder cur = new StringBuilder();
+        boolean hasToken = false;
+        char quote = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < s.length()) {
+                    char n = s.charAt(i + 1);
+                    if (n == quote || n == '\\') {
+                        cur.append(n);
+                        i++;
+                        continue;
+                    }
+                    cur.append(c);
+                    continue;
+                }
+                if (c == quote) {
+                    quote = 0;
+                    continue;
+                }
+                cur.append(c);
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+                hasToken = true;
+            } else if (c == '\\' && i + 1 < s.length()) {
+                char n = s.charAt(i + 1);
+                if (n == '"' || n == '\'' || n == '\\' || n == ' ') {
+                    cur.append(n);
+                    i++;
+                    hasToken = true;
+                } else {
+                    cur.append(c);
+                    hasToken = true;
+                }
+            } else if (Character.isWhitespace(c)) {
+                if (hasToken) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                    hasToken = false;
+                }
+            } else {
+                cur.append(c);
+                hasToken = true;
+            }
+        }
+        if (hasToken) {
+            out.add(cur.toString());
+        }
+        return out;
+    }
+
     private void addAdvancedOptions(ArrayList<String> paramsList) {
 
-        if (getMachine().getExtraParams() != null && !getMachine().getExtraParams().trim().equals("")) {
-            String[] paramsTmp = getMachine().getExtraParams().split(" ");
-            paramsList.addAll(Arrays.asList(paramsTmp));
+        String extra = getMachine().getExtraParams();
+        if (extra != null && !extra.trim().equals("")) {
+            paramsList.addAll(splitExtraParams(extra));
         }
     }
 
+    /** id of the audiodev we create for every VM with a sound card. */
+    private static final String AUDIODEV_ID = "limbo-audio";
+
     private void addAudioOptions(ArrayList<String> paramsList) {
-        if (getSoundCard() != null) {
-            paramsList.add("-soundhw");
-            paramsList.add(getSoundCard());
+        String soundCard = getSoundCard();
+        if (soundCard == null || soundCard.equals("") || soundCard.equalsIgnoreCase("None"))
+            return;
+
+        /*
+         * QEMU 8.0 removed -soundhw; every sound card is a device model now and
+         * pulls its backend from the audiodev= property.  Relying on the
+         * implicit "default" audiodev is not enough here: this build has no
+         * usable default entry, so "-device AC97" failed with
+         * "no default audio driver available" and killed the VM.  Create the
+         * backend explicitly and bind every card to it by id.
+         */
+        paramsList.add("-audiodev");
+        /*
+         * A sound card only gets a capture voice when one is asked for. With
+         * in.voices=0 the backend never opens a recording device, so no
+         * RECORD_AUDIO permission is needed and no capture stream can fail and
+         * stall the VM. Playback is unaffected.
+         */
+        paramsList.add(getMachine().getMicrophone()
+                ? "sdl,id=" + AUDIODEV_ID
+                : "sdl,id=" + AUDIODEV_ID + ",in.voices=0");
+
+        /* The HDA controller needs its codec instantiated separately. */
+        if (soundCard.equals("intel-hda")) {
+            paramsList.add("-device");
+            paramsList.add("intel-hda,audiodev=" + AUDIODEV_ID);
+            paramsList.add("-device");
+            paramsList.add("hda-duplex,audiodev=" + AUDIODEV_ID);
+            return;
         }
+
+        paramsList.add("-device");
+        paramsList.add(soundCard + ",audiodev=" + AUDIODEV_ID);
     }
 
     private void addGenericOptions(Context context, ArrayList<String> paramsList) {
@@ -282,10 +495,10 @@ private String getQemuLibrary() {
             paramsList.add("file=" + Config.traceDir);
         }
 
-        if (Config.overrideTbSize) {
-            paramsList.add("-tb-size");
-            paramsList.add(Config.tbSize); //Don't increase it crashes
-        }
+        // QEMU 11 removed -tb-size: the TCG cache size is an accel property now
+        // and is emitted together with the accelerator in addAccelerationOptions().
+        // Only the first -accel option is honoured by QEMU, so emitting it here
+        // as well would silently drop "thread=" (or "tb-size=").
 
         if (LimboApplication.getQemuVersion() == 20901) {
             paramsList.add("-realtime");
@@ -312,9 +525,14 @@ private String getQemuLibrary() {
             paramsList.add("-smp");
             paramsList.add(getMachine().getCpuNum() + "");
         }
-        if (getMachineType() != null && !getMachineType().equals("Default")) {
+        String machineTypeValue = getMachineType();
+        if (machineTypeValue != null && !machineTypeValue.equals("Default")) {
+            StringBuilder machineOpts = new StringBuilder(machineTypeValue);
+            // QEMU 11 dropped -no-hpet, it is a machine property now
+            if (getMachine().getDisableHPET() != 0)
+                machineOpts.append(",hpet=off");
             paramsList.add("-M");
-            paramsList.add(getMachineType());
+            paramsList.add(machineOpts.toString());
         }
 
         //FIXME: something is wrong with quoting that doesn't let sparc qemu find the cpu def
@@ -323,24 +541,8 @@ private String getQemuLibrary() {
         if (getMachine().getCpu() != null && getMachine().getCpu().contains(" "))
             cpu = "'" + getMachine().getCpu() + "'"; // XXX: needed for sparc cpu names
 
-        //XXX: we disable tsc feature for x86 since some guests are kernel panicking
-        // if the cpu has not specified by user we use the internal qemu32/64
-        if (getMachine().getDisableTSC() == 1 && (LimboApplication.arch == Config.Arch.x86 || LimboApplication.arch == Config.Arch.x86_64)) {
-            if (cpu == null || cpu.equals("Default")) {
-                if (LimboApplication.arch == Config.Arch.x86)
-                    cpu = "qemu32";
-                else if (LimboApplication.arch == Config.Arch.x86_64)
-                    cpu = "qemu64";
-            }
-            cpu += ",-tsc";
-        }
-
-        if (getMachine().getDisableAcpi() != 0) {
-            paramsList.add("-no-acpi"); //disable ACPI
-        }
-        if (getMachine().getDisableHPET() != 0) {
-            paramsList.add("-no-hpet"); //        disable HPET
-        }
+        // QEMU 11 removed -no-acpi; ACPI cannot be disabled on x86 anymore, so
+        // the legacy toggle is intentionally ignored (HPET moved to -M).
 
         if (cpu != null && !cpu.equals("Default")) {
             paramsList.add("-cpu");
@@ -357,17 +559,70 @@ private String getQemuLibrary() {
         // XXX: we add the acceleration options after the extra params
         // this is due to QEMU applying the first instance of this option
         // so the extra params cannot override it.
-        if (getMachine().getEnableKVM() != 0) {
+        if (Config.isKvmUsable()) {
             paramsList.add("-enable-kvm");
         } else {
             paramsList.add("-accel");
-            String tcgParams = "tcg";
-            if (getMachine().getEnableMTTCG() != 0) {
-                tcgParams += ",thread=multi";
-            } else {
-                tcgParams += ",thread=single";
+            paramsList.add(buildTcgOption());
+        }
+    }
+
+    /**
+     * Builds the single "-accel" value used for TCG.
+     *
+     * QEMU stops at the first "-accel" entry that initialises successfully, so
+     * everything has to go into one string. Splitting tb-size and thread into
+     * two "-accel" options means the second one is dropped without a warning.
+     *
+     * tb-size is the size of the translation block cache in MiB. The upstream
+     * default is 32 MiB, which is small for a Windows guest: once the cache
+     * fills, TBs get flushed and code that was already translated has to be
+     * rebuilt. The buffer is reserved lazily (mmap PROT_NONE) and only backed
+     * by pages as it is actually filled, so a larger size costs nothing until
+     * it is used.
+     */
+    private String buildTcgOption() {
+        StringBuilder opt = new StringBuilder("tcg");
+
+        int tbMiB = parseTbSizeMiB(Config.tbSize);
+        if (tbMiB > 0) {
+            opt.append(",tb-size=").append(tbMiB);
+        }
+
+        // Honour the per-VM MTTCG toggle exactly as before: off means one TCG
+        // thread (QEMU's "rr" loop), on means one thread per vCPU.
+        if (getMachine().getEnableMTTCG() != 0) {
+            opt.append(",thread=multi");
+        } else {
+            opt.append(",thread=single");
+        }
+        return opt.toString();
+    }
+
+    private static int parseTbSizeMiB(String value) {
+        if (value == null)
+            return 0;
+        String v = value.trim().toUpperCase();
+        if (v.isEmpty())
+            return 0;
+        long mult = 1;
+        try {
+            if (v.endsWith("K")) {
+                mult = 1 / 1024;
+                v = v.substring(0, v.length() - 1);
+            } else if (v.endsWith("M")) {
+                v = v.substring(0, v.length() - 1);
+            } else if (v.endsWith("G")) {
+                mult = 1024;
+                v = v.substring(0, v.length() - 1);
+            } else if (v.endsWith("B")) {
+                v = v.substring(0, v.length() - 1);
             }
-            paramsList.add(tcgParams);
+            long n = Long.parseLong(v.trim());
+            long mib = n * mult;
+            return (int) Math.max(0, Math.min(mib, 2048));
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 
@@ -389,47 +644,44 @@ private String getQemuLibrary() {
     private void addNetworkOptions(ArrayList<String> paramsList) throws Exception {
 
         String network = getNetCfg();
-        if (network != null) {
-            paramsList.add("-net");
-            if (network.equals("user")) {
-                String netParams = network;
-                String hostFwd = getHostFwd();
-                if (hostFwd != null) {
+        if ("none".equals(network)) {
+            // Explicitly keep the default (auto created) NIC away
+            paramsList.add("-nic");
+            paramsList.add("none");
+            return;
+        }
 
-                    //hostfwd=[tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport{,hostfwd=...}
-                    // example forward ssh from guest port 2222 to guest port 22:
-                    // hostfwd=tcp::2222-:22
-                    if (hostFwd.startsWith("hostfwd")) {
-                        throw new Exception("Invalid format for Host Forward, should be: tcp:hostport1:guestport1,udp:hostport2:questport2,...");
-                    }
-                    String[] hostFwdParams = hostFwd.split(",");
-                    for (int i = 0; i < hostFwdParams.length; i++) {
-                        netParams += ",";
-                        String[] hostfwdparam = hostFwdParams[i].split(":");
-                        netParams += ("hostfwd=" + hostfwdparam[0] + "::" + hostfwdparam[1] + "-:" + hostfwdparam[2]);
-                    }
+        // QEMU 11 wants the split -netdev/-device form; the legacy -net
+        // nic/user syntax is deprecated and no longer covers every backend.
+        String netdevId = "net0";
+        String netParams;
+        if ("tap".equals(network)) {
+            netParams = "tap,id=" + netdevId + ",ifname=tap0,script=no,downscript=no";
+        } else {
+            netParams = "user,id=" + netdevId;
+            String hostFwd = getHostFwd();
+            if (hostFwd != null) {
+                //hostfwd=[tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport{,hostfwd=...}
+                // example forward ssh from host port 2222 to guest port 22:
+                // tcp:2222:22
+                if (hostFwd.startsWith("hostfwd")) {
+                    throw new Exception("Invalid format for Host Forward, should be: tcp:hostport1:guestport1,udp:hostport2:questport2,...");
                 }
-                paramsList.add(netParams);
-            } else if (network.equals("tap")) {
-                paramsList.add("tap,vlan=0,ifname=tap0,script=no");
-            } else if (network.equals("none")) {
-                paramsList.add("none");
-            } else {
-                //Unknown interface
-                paramsList.add("none");
+                String[] hostFwdParams = hostFwd.split(",");
+                for (int i = 0; i < hostFwdParams.length; i++) {
+                    String[] hostfwdparam = hostFwdParams[i].split(":");
+                    netParams += (",hostfwd=" + hostfwdparam[0] + "::" + hostfwdparam[1] + "-:" + hostfwdparam[2]);
+                }
             }
         }
+        paramsList.add("-netdev");
+        paramsList.add(netParams);
 
         String networkCard = getNicCard();
-        if (networkCard != null) {
-            paramsList.add("-net");
-            String nicParams = "nic";
-            if (network.equals("tap"))
-                nicParams += ",vlan=0";
-            if (!networkCard.equals("Default"))
-                nicParams += (",model=" + networkCard);
-            paramsList.add(nicParams);
-        }
+        if (networkCard == null || networkCard.equals("Default"))
+            networkCard = "e1000"; // machine default NIC for pc/q35
+        paramsList.add("-device");
+        paramsList.add(networkCard + ",netdev=" + netdevId);
     }
 
     private String getHostFwd() {
@@ -462,19 +714,123 @@ private String getQemuLibrary() {
         return null;
     }
 
-    private void addGraphicsOptions(ArrayList<String> paramsList) {
-        if (getMachine().getVga() != null) {
-            if (getMachine().getVga().equals("Default")) {
-                //do nothing
-            } else if (getMachine().getVga().equals("virtio-gpu-pci")) {
-                paramsList.add("-device");
-                paramsList.add(getMachine().getVga());
-            } else if (getMachine().getVga().equals("nographic")) {
-                paramsList.add("-nographic");
-            } else {
-                paramsList.add("-vga");
-                paramsList.add(getMachine().getVga());
+    /**
+     * Selects the x86 firmware image. "Auto" means no -bios at all: -L already
+     * points QEMU at the roms directory and it picks the matching firmware
+     * itself. OVMF needs an explicit pair of pflash drives.
+     */
+    private void addBiosOptions(ArrayList<String> paramsList) {
+        if (LimboApplication.arch != Config.Arch.x86
+                && LimboApplication.arch != Config.Arch.x86_64) {
+            return;
+        }
+        String bios = getMachine().getBios();
+        if (bios == null || bios.isEmpty() || ArchDefinitions.BIOS_AUTO.equals(bios))
+            return;
+
+        if (ArchDefinitions.BIOS_SEABIOS_X86.equals(bios)) {
+            paramsList.add("-bios");
+            paramsList.add(ArchDefinitions.BIOS_SEABIOS_X86_FILE);
+        } else if (ArchDefinitions.BIOS_OVMF_X64.equals(bios)) {
+            addOvmfOptions(paramsList);
+        }
+        // BIOS_SEABIOS_X64: leave it to QEMU (bios-256k.bin)
+    }
+
+    /**
+     * OVMF occupies the top 4 MiB of the 32-bit address space and upstream
+     * splits it into a read-only code image plus a writable variable store.
+     * QEMU models exactly that with two pflash drives: unit 0 (code) lands at
+     * 0xFFC84000, unit 1 (vars) at 0xFFC00000.  The vars template has to be
+     * copied on first use because the firmware writes boot entries into it,
+     * and the packaged asset must stay pristine for future machines.
+     */
+    private void addOvmfOptions(ArrayList<String> paramsList) {
+        String baseDir = LimboApplication.getBasefileDir();
+
+        // pflash needs a PCI host bridge; these machine types have none
+        String machineType = getMachine().getMachineType();
+        if ("isapc".equals(machineType) || "microvm".equals(machineType)
+                || "none".equals(machineType)) {
+            Log.w(TAG, "OVMF does not work with the " + machineType
+                    + " machine type, falling back to SeaBIOS");
+            return;
+        }
+
+        File code = new File(baseDir, ArchDefinitions.BIOS_OVMF_CODE_FILE);
+        File vars = new File(baseDir, ArchDefinitions.BIOS_OVMF_VARS_FILE);
+        File template = new File(baseDir, ArchDefinitions.BIOS_OVMF_VARS_TEMPLATE);
+
+        if (!code.exists()) {
+            Log.e(TAG, "OVMF code image is missing: " + code.getAbsolutePath());
+            return;
+        }
+        if (!vars.exists()) {
+            try {
+                java.nio.file.Files.copy(template.toPath(), vars.toPath());
+            } catch (Exception e) {
+                Log.e(TAG, "Could not create the UEFI variable store: " + e.getMessage());
+                return;
             }
+        }
+
+        paramsList.add("-drive");
+        paramsList.add("if=pflash,format=raw,unit=0,readonly=on,file="
+                + code.getAbsolutePath());
+        paramsList.add("-drive");
+        paramsList.add("if=pflash,format=raw,unit=1,file="
+                + vars.getAbsolutePath());
+    }
+
+    private void addGraphicsOptions(ArrayList<String> paramsList) {
+        String vga = getMachine().getVga();
+        if (vga == null)
+            return;
+        // Machines saved by an older build may still carry "qxl". QXL needs
+        // SPICE (CONFIG_QXL depends on it) and this QEMU is built without
+        // SPICE, so the device does not exist and startup would abort. Fall
+        // back to the standard VGA adapter.
+        if (vga.equals("qxl")) {
+            vga = "std";
+        }
+        if (vga.equals("Default")) {
+            //do nothing
+        } else if (vga.equals("nographic")) {
+            paramsList.add("-nographic");
+        } else if (ArchDefinitions.isVGADeviceModel(vga)) {
+            // ati-vga, virtio-gpu-pci, virtio-vga, bochs-display, ... are
+            // device models, -vga only knows std/cirrus/vmware/qxl/virtio.
+            // ati-vga itself is split into models (rage128p / rv100) through
+            // the "model" property, so the whole string goes to -device.
+            if (vga.equals("ati-vga")) {
+                vga = ArchDefinitions.ATI_VGA_DEFAULT;
+            }
+            paramsList.add("-device");
+            paramsList.add(vga);
+        } else {
+            paramsList.add("-vga");
+            paramsList.add(vga);
+        }
+
+        /* VRAM size is not a property of -vga, it belongs to the adapter object
+         * QEMU instantiates. -global reaches that object no matter whether it
+         * came from -vga or -device, so the command line keeps its shape.
+         * Sizes the adapter does not accept are skipped: cirrus exits with
+         * "invalid vram_size_mb" instead of clamping, which would make the VM
+         * refuse to start. */
+        int vgaMemory = getMachine().getVgaMemory();
+        VgaMemory.Support vram = VgaMemory.of(vga);
+        if (vram != null && vgaMemory > 0 && vram.accepts(vgaMemory)) {
+            paramsList.add("-global");
+            paramsList.add(vram.driver + ".vgamem_mb=" + vgaMemory);
+        }
+
+        // QEMU 11 renders through the SDL OpenGL backend. Without "gl=on" the
+        // SDL2-2D backend is used, which resizes the window to the guest
+        // resolution and leaves the picture in a tiny corner on Android.
+        if (!vga.equals("nographic")) {
+            paramsList.add("-display");
+            paramsList.add("sdl,gl=on");
         }
     }
 
@@ -534,6 +890,9 @@ private String getQemuLibrary() {
     }
 
     public void addDrives(ArrayList<String> paramsList) {
+        // A fresh command line: forget the controllers the previous build created.
+        createdControllers.clear();
+        ahciPort = 0;
         addHardDisk(paramsList, getDriveFilePath(getMachine().getHdaImagePath()),
                 0, getMachine().getHdaInterface());
         addHardDisk(paramsList, getDriveFilePath(getMachine().getHdbImagePath()),
@@ -545,39 +904,220 @@ private String getQemuLibrary() {
         addSharedFolder(paramsList, getDriveFilePath(getMachine().getSharedFolderPath()));
     }
 
+    /** "none" is a real -drive interface: QEMU creates the backend without a
+     * controller so that a user supplied -device can attach it later. */
+    public static boolean isDetachedInterface(String hdInterface) {
+        return hdInterface != null && hdInterface.equalsIgnoreCase("none");
+    }
+
+    /** Stable drive id used by if=none drives, referenced from custom -device args. */
+    public static String getDetachedDriveId(int index) {
+        return "limbo-hd" + index;
+    }
+
+    /** Stable id of the if=none CD-ROM backend, e.g. -device ide-cd,drive=limbo-cd0 */
+    public static String getDetachedCdId() {
+        return "limbo-cd0";
+    }
+
     public void addHardDisk(ArrayList<String> paramsList, String imagePath, int index, String hdInterface) {
-        if (imagePath != null && !imagePath.trim().equals("")) {
-            if (Config.legacyDrives) {
-                switch (index) {
-                    case 0:
-                        paramsList.add("-hda");
-                        break;
-                    case 1:
-                        paramsList.add("-hdb");
-                        break;
-                    case 2:
-                        paramsList.add("-hdc");
-                        break;
-                    case 3:
-                        paramsList.add("-hdd");
-                        break;
-                }
-                paramsList.add(imagePath);
-            } else {
+        if (imagePath == null || imagePath.trim().equals(""))
+            return;
+
+        if (Config.legacyDrives) {
+            switch (index) {
+                case 0:
+                    paramsList.add("-hda");
+                    break;
+                case 1:
+                    paramsList.add("-hdb");
+                    break;
+                case 2:
+                    paramsList.add("-hdc");
+                    break;
+                case 3:
+                    paramsList.add("-hdd");
+                    break;
+            }
+            paramsList.add(imagePath);
+            return;
+        }
+        addStorageDevice(paramsList, imagePath, index, hdInterface, false);
+    }
+
+    /**
+     * Emits one hard disk or CD-ROM.
+     *
+     * <p>Plain IDE keeps the compact {@code -drive index=N,if=ide} form. Every
+     * other bus is modelled as an {@code if=none} backend plus an explicit
+     * device, because QEMU's own {@code if=scsi} is deprecated and cannot pick
+     * a SCSI host adapter. Optical drives always get an explicit device id so
+     * both of them can be swapped at runtime through QMP.</p>
+     */
+    private void addStorageDevice(ArrayList<String> paramsList, String filePath, int index,
+                                  String storageInterface, boolean cdrom) {
+        String iface = (storageInterface == null || storageInterface.isEmpty())
+                ? MachineInterface.IDE : storageInterface;
+        String bus = MachineInterface.busOf(iface);
+        // Neither NVMe nor virtio-blk has an optical device model; a machine
+        // saved with one of those on a CD-ROM falls back to IDE instead of
+        // failing to start.
+        if (cdrom && (MachineInterface.NVME.equals(bus) || MachineInterface.VIRTIO.equals(bus)))
+            bus = MachineInterface.IDE;
+        String media = cdrom ? "cdrom" : "disk";
+        String driveId = cdrom ? CD_DRIVE_PREFIX + (index - CD_DRIVE_INDEX)
+                               : "limbo-hd" + index;
+        String filePart = filePath.isEmpty() ? "" : ",file=" + filePath;
+        String cachePart = "";
+        String cache = LimboSettingsManager.getDiskCache(LimboApplication.getInstance());
+        if (cache != null && !cache.equals("default"))
+            cachePart = ",cache=" + cache;
+
+        if (MachineInterface.NONE.equals(bus)) {
+            // Detached backend, exactly "if=none" with nothing else attached.
+            // The id is still needed: a user supplied -device refers to it.
+            paramsList.add("-drive");
+            paramsList.add("if=none,id=" + driveId + ",media=" + media + filePart + cachePart);
+            return;
+        }
+
+        if (MachineInterface.IDE.equals(bus)) {
+            if (!cdrom) {
                 paramsList.add("-drive");
-                String param = "index=" + index;
-                param += ",if=";
-                param += hdInterface;
-                param += ",media=disk";
-                if (!imagePath.equals("")) {
-                    param += ",file=" + imagePath;
-                }
-                String cache = LimboSettingsManager.getDiskCache(LimboApplication.getInstance());
-                if(cache != null && !cache.equals("default"))
-                    param += ",cache=" + cache;
-                paramsList.add(param);
+                paramsList.add("index=" + index + ",if=ide,media=" + media
+                        + filePart + cachePart);
+                return;
+            }
+            // QEMU cannot auto-place the second optical drive: on i440fx the
+            // secondary IDE channel accepts two units, on q35 every AHCI port
+            // accepts exactly one. Give each drive an explicit slot that no
+            // hard disk has claimed.
+            addDriveBackend(paramsList, driveId, media, filePart, cachePart);
+            String machineType = getMachine().getMachineType();
+            if (machineType != null && machineType.startsWith("q35")) {
+                // q35 hangs the IDE devices off the six-port AHCI controller;
+                // the four disk ports are 0-3, so the CD-ROMs take 4 and 5.
+                paramsList.add("-device");
+                paramsList.add("ide-cd,drive=" + driveId + ",id=" + driveId
+                        + ",bus=ide." + (4 + Math.max(0, index - 2)));
+                return;
+            }
+            int ideUnit = freeIdeUnit(index - 2);
+            if (ideUnit < 0) {
+                // Four IDE hard disks (or three plus the shared folder) fill
+                // every unit of the i440fx controller; hanging the CD-ROM off
+                // a spare AHCI controller beats refusing to boot the machine.
+                String ahciId = ensureAhciController(paramsList);
+                paramsList.add("-device");
+                paramsList.add("ide-cd,drive=" + driveId + ",id=" + driveId
+                        + ",bus=" + ahciId + "." + (ahciPort++));
+                return;
+            }
+            paramsList.add("-device");
+            paramsList.add("ide-cd,drive=" + driveId + ",id=" + driveId
+                    + ",bus=ide." + (ideUnit / 2) + ",unit=" + (ideUnit % 2));
+            return;
+        }
+
+        addDriveBackend(paramsList, driveId, media, filePart, cachePart);
+        switch (bus) {
+            case "scsi": {
+                String controllerId = ensureScsiController(paramsList,
+                        MachineInterface.scsiController(iface));
+                paramsList.add("-device");
+                paramsList.add((cdrom ? "scsi-cd" : "scsi-hd") + ",drive=" + driveId
+                        + ",id=" + driveId + ",bus=" + controllerId + ".0");
+                break;
+            }
+            case MachineInterface.SATA: {
+                String ahciId = ensureAhciController(paramsList);
+                paramsList.add("-device");
+                paramsList.add((cdrom ? "ide-cd" : "ide-hd") + ",drive=" + driveId
+                        + ",id=" + driveId + ",bus=" + ahciId + "." + (ahciPort++));
+                break;
+            }
+            case MachineInterface.NVME:
+                paramsList.add("-device");
+                paramsList.add("nvme,drive=" + driveId + ",serial=" + driveId);
+                break;
+            case MachineInterface.VIRTIO:
+                paramsList.add("-device");
+                paramsList.add("virtio-blk-pci,drive=" + driveId + ",id=" + driveId);
+                break;
+            case MachineInterface.USB:
+                paramsList.add("-device");
+                paramsList.add("usb-storage,drive=" + driveId + ",id=" + driveId);
+                break;
+            default:
+                // Value from an older build we no longer understand: IDE is safe.
+                paramsList.add("-drive");
+                paramsList.add("index=" + index + ",if=ide,media=" + media
+                        + filePart + cachePart);
+                break;
+        }
+    }
+
+    private void addDriveBackend(ArrayList<String> paramsList, String driveId, String media,
+                                 String filePart, String cachePart) {
+        paramsList.add("-drive");
+        paramsList.add("if=none,id=" + driveId + ",media=" + media + filePart + cachePart);
+    }
+
+    /**
+     * Index (0-3) of an IDE unit still unused by the hard disks, or -1 when the
+     * i440fx controller is full. IDE units are ordered ide.0.0, ide.0.1,
+     * ide.1.0, ide.1.1; a disk with {@code index=N} always lands on unit N.
+     */
+    private int freeIdeUnit(int ordinal) {
+        boolean[] used = new boolean[4];
+        if (!Config.legacyDrives) {
+            markIdeUnit(used, 0, getMachine().getHdaImagePath(), getMachine().getHdaInterface());
+            markIdeUnit(used, 1, getMachine().getHdbImagePath(), getMachine().getHdbInterface());
+            markIdeUnit(used, 2, getMachine().getHdcImagePath(), getMachine().getHdcInterface());
+            markIdeUnit(used, 3, getMachine().getHddImagePath(), getMachine().getHddInterface());
+        } else {
+            markIdeUnit(used, 0, getMachine().getHdaImagePath(), "ide");
+            markIdeUnit(used, 1, getMachine().getHdbImagePath(), "ide");
+            markIdeUnit(used, 2, getMachine().getHdcImagePath(), "ide");
+            markIdeUnit(used, 3, getMachine().getHddImagePath(), "ide");
+        }
+        // The shared folder is mounted as index=3 on the IDE bus.
+        if (Config.enableSharedFolder && getMachine().getSharedFolderPath() != null)
+            used[3] = true;
+
+        for (int i = 0; i < used.length; i++) {
+            if (!used[i]) {
+                if (ordinal-- == 0)
+                    return i;
             }
         }
+        return -1;
+    }
+
+    private void markIdeUnit(boolean[] used, int index, String path, String iface) {
+        boolean present = path != null && !path.trim().isEmpty();
+        if (present && MachineInterface.IDE.equals(MachineInterface.busOf(iface)))
+            used[index] = true;
+    }
+
+    /** Creates the SCSI host adapter once and returns the qdev id its bus hangs off. */
+    private String ensureScsiController(ArrayList<String> paramsList, String controller) {
+        String id = "limbo-" + controller.replaceAll("[^A-Za-z0-9_.-]", "_");
+        if (createdControllers.add(id)) {
+            paramsList.add("-device");
+            paramsList.add(controller + ",id=" + id);
+        }
+        return id;
+    }
+
+    /** A single AHCI controller provides all six SATA ports. */
+    private String ensureAhciController(ArrayList<String> paramsList) {
+        String id = "limbo-ahci0";
+        if (createdControllers.add(id)) {
+            paramsList.add("-device");
+            paramsList.add("ich9-ahci,id=" + id);
+        }
+        return id;
     }
 
     public void addSharedFolder(ArrayList<String> paramsList, String sharedFolderPath) {
@@ -603,15 +1143,21 @@ private String getQemuLibrary() {
                 paramsList.add("-cdrom");
                 paramsList.add(cdImagePath);
             } else {
-                paramsList.add("-drive"); //empty
-                String param = "index=2";
-                param += ",if=";
-                param += getMachine().getCDInterface();
-                param += ",media=cdrom";
-                if (!cdImagePath.equals("")) {
-                    param += ",file=" + cdImagePath;
-                }
-                paramsList.add(param);
+                addStorageDevice(paramsList, cdImagePath, CD_DRIVE_INDEX,
+                        getMachine().getCDInterface(), true);
+            }
+        }
+
+        // QEMU has always supported two IDE/SCSI optical drives; expose the
+        // second one so a guest that asks for a second disc actually gets it.
+        String cd2ImagePath = getDriveFilePath(getMachine().getCd2ImagePath());
+        if (cd2ImagePath != null) {
+            if (Config.legacyDrives) {
+                paramsList.add("-cdrom");
+                paramsList.add(cd2ImagePath);
+            } else {
+                addStorageDevice(paramsList, cd2ImagePath, CD2_DRIVE_INDEX,
+                        getMachine().getCD2Interface(), true);
             }
         }
 
@@ -724,8 +1270,18 @@ private String getQemuLibrary() {
      *
      * @return String from the native code vm-executor-jni.cpp
      */
+    /**
+     * Kept for signature compatibility with the native entry point.  QEMU's
+     * stderr/stdout is mirrored into logcat (tag "QEMU"); FileUtils captures
+     * that stream into the file View Log reads.
+     */
+    public static String getQemuLogPath() {
+        return null;
+    }
+
     public String start() {
         String res = null;
+        applySdlScaleMode();
         try {
             String[] params = prepareParams(LimboApplication.getInstance());
             printParams(params);
@@ -743,12 +1299,27 @@ private String getQemuLibrary() {
             String libFilename = getQemuLibrary();
             res = start(Config.storagedir, LimboApplication.getBasefileDir(),
                     libFilename, FileUtils.getNativeLibDir(LimboApplication.getInstance()) + "/" + libFilename,
-                    Config.SDLHintScale, params);
+                    Config.SDLHintScale, getQemuLogPath(), params);
         } catch (Exception ex) {
             ToastUtils.toastLong(LimboApplication.getInstance(), ex.getMessage());
             return res;
         }
         return res;
+    }
+
+    /**
+     * QEMU's GL console picks the texture filter from LIMBO_SDL_SCALE_MODE
+     * when it creates the guest framebuffer texture (ui/console-gl.c). The
+     * variable has to be in the process environment before SDL/QEMU is
+     * initialised, hence it is set here rather than through a QEMU option.
+     */
+    private void applySdlScaleMode() {
+        String mode = LimboSettingsManager.getSDLScaleMode(LimboApplication.getInstance());
+        try {
+            android.system.Os.setenv("LIMBO_SDL_SCALE_MODE", mode, true);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not apply SDL scale mode: " + t);
+        }
     }
 
     private void changeVncPass(final Context context, final long delay) {
@@ -812,6 +1383,8 @@ private String getQemuLibrary() {
         switch (driveProperty) {
             case CDROM:
                 return cdDeviceName;
+            case CDROM2:
+                return cd2DeviceName;
             case FDA:
                 return fdaDeviceName;
             case FDB:
@@ -867,9 +1440,10 @@ private String getQemuLibrary() {
 
     @Override
     public void enableAaudio(int value) {
-        nativeEnableAaudio(value, Config.aaudioLibName,
-                FileUtils.getNativeLibDir(LimboApplication.getInstance())
-                        + "/" + Config.aaudioLibName);
+        /* The old native AAudio passthrough (SDL_limboaudio.c) is no longer
+         * built: playback goes through SDL's own AAudio backend now.  Calling
+         * the missing JNI entry point only produced an UnsatisfiedLinkError in
+         * logcat on every start, so the switch is a no-op. */
     }
 
     @Override
@@ -909,6 +1483,85 @@ private String getQemuLibrary() {
     }
 
     /**
+     * Returns the block backend name QEMU actually uses for this drive.
+     *
+     * <p>The names are constructed on our side, so a machine started by an
+     * older build can carry a different id than the one compiled in today
+     * (that is exactly how "device 'limbo-cd0' not found" happened while the
+     * drive was really called limbo-cd1).  Asking QEMU what it has, and
+     * falling back to the drive family when the expected name is missing,
+     * keeps the swap working across those builds.</p>
+     */
+    private String resolveBlockDevice(MachineProperty drive) {
+        String preferred = getDeviceName(drive);
+        if (preferred == null)
+            return null;
+
+        List<String> names = queryBlockDevices();
+        if (names.isEmpty() || names.contains(preferred))
+            return preferred;
+
+        String prefix;
+        int ordinal;
+        switch (drive) {
+            case CDROM:
+                prefix = CD_DRIVE_PREFIX;
+                ordinal = 0;
+                break;
+            case CDROM2:
+                prefix = CD_DRIVE_PREFIX;
+                ordinal = 1;
+                break;
+            case FDA:
+            case FDB:
+                prefix = "floppy";
+                ordinal = drive == MachineProperty.FDA ? 0 : 1;
+                break;
+            case SD:
+                prefix = "sd";
+                ordinal = 0;
+                break;
+            default:
+                return preferred;
+        }
+
+        List<String> family = new ArrayList<>();
+        for (String name : names) {
+            if (name != null && name.startsWith(prefix))
+                family.add(name);
+        }
+        Collections.sort(family);
+        if (family.size() > ordinal)
+            return family.get(ordinal);
+        return preferred;
+    }
+
+    /** Device names of the block backends currently attached to the VM. */
+    private List<String> queryBlockDevices() {
+        List<String> names = new ArrayList<>();
+        String response = QmpClient.sendCommand(QmpClient.getQueryBlockCommand());
+        if (response == null)
+            return names;
+        try {
+            JSONObject reply = new JSONObject(response);
+            JSONArray blocks = reply.optJSONArray("return");
+            if (blocks == null)
+                return names;
+            for (int i = 0; i < blocks.length(); i++) {
+                JSONObject block = blocks.optJSONObject(i);
+                if (block == null)
+                    continue;
+                String name = block.optString("device", "");
+                if (!name.isEmpty())
+                    names.add(name);
+            }
+        } catch (JSONException e) {
+            Log.e(TAG, "query-block failed: " + response, e);
+        }
+        return names;
+    }
+
+    /**
      * Function sends a command via qmp to change or eject the removable device
      *
      * @param drive     The device to be changed
@@ -919,13 +1572,19 @@ private String getQemuLibrary() {
             ToastUtils.toastShort(LimboApplication.getInstance(), LimboApplication.getInstance().getString(R.string.EnableQMPForChangingDrives));
             return false;
         }
-        String dev = getDeviceName(drive);
+        String dev = resolveBlockDevice(drive);
+        if (dev == null)
+            return false;
 
-        //XXX: first we eject any previous media
-        String response = VMExecutor.this.ejectdev(dev);
-
-        // if there is no media there is nothing else to do
+        /* Empty path means "give the guest no medium".  blockdev-change-medium
+         * handles the tray for a real swap, an explicit eject is only needed
+         * when the tray should end up open. */
         if (imagePath == null || imagePath.trim().equals("")) {
+            String res = ejectdev(dev);
+            if (qmpFailed(res)) {
+                reportQmpError(res, dev);
+                return false;
+            }
             return true;
         }
 
@@ -940,11 +1599,32 @@ private String getQemuLibrary() {
             ToastUtils.toastLong(LimboApplication.getInstance(), msg);
             return false;
         }
-        response = VMExecutor.this.changedev(dev, imagePathConverted);
-        if (response == null)
-            return false;
 
+        String response = VMExecutor.this.changedev(dev, imagePathConverted);
+        if (qmpFailed(response)) {
+            reportQmpError(response, dev);
+            return false;
+        }
         return true;
+    }
+
+    /** A QMP reply is a failure when the socket dropped or "error" came back. */
+    private static boolean qmpFailed(String response) {
+        return response == null || response.contains("\"error\"");
+    }
+
+    private void reportQmpError(String response, String dev) {
+        String desc = "";
+        try {
+            JSONObject err = new JSONObject(response == null ? "{}" : response).optJSONObject("error");
+            if (err != null)
+                desc = err.optString("desc", err.optString("class", ""));
+        } catch (Exception ignored) {
+        }
+        String msg = LimboApplication.getInstance().getString(R.string.ChangedDevice) + " "
+                + dev + ": " + (desc.isEmpty() ? "QMP error" : desc);
+        ToastUtils.toastLong(LimboApplication.getInstance(), msg);
+        Log.e(TAG, "change medium failed for " + dev + ": " + response);
     }
 
     /**
@@ -970,91 +1650,14 @@ private String getQemuLibrary() {
         return FileUtils.close_fd(fd);
     }
 
-    @Override
-    public String saveVM() {
-
-        // Delete any previous state file
-        File file = new File(getSaveStateName());
-        if (file.exists()) {
-            if (!file.delete()) {
-                return LimboApplication.getInstance().getString(R.string.CannotDeletePreviousStateFile);
-            }
-        }
-
-        if (Config.showToast)
-            ToastUtils.toastShort(LimboApplication.getInstance(), LimboApplication.getInstance().getString(R.string.PleaseWaitSavingVMState));
-
-        int currentFd = get_fd(getSaveStateName());
-        String uri = "fd:" + currentFd;
-        String command = QmpClient.getStopVMCommand();
-        String msg = QmpClient.sendCommand(command);
-        command = QmpClient.getMigrateCommand(false, false, uri);
-        msg = QmpClient.sendCommand(command);
-        if (msg != null) {
-            return processMigrationResponse(msg);
-        }
-        return null;
-    }
+    // The old fd:-based "Pause VM" save chain (saveVM / getSaveVMStatus /
+    // processMigrationResponse) is retired. Saving is done by VmStateManager
+    // with a QMP "migrate" to a standalone file, restored with -incoming.
 
     @Override
     public void continueVM() {
         String command = QmpClient.getContinueVMCommand();
         QmpClient.sendCommand(command);
-    }
-
-    @Override
-    public MachineController.MachineStatus getSaveVMStatus() {
-        String pauseState = "";
-        String command = QmpClient.getQueryMigrationCommand();
-        String res = QmpClient.sendCommand(command);
-
-        if (res != null && !res.equals("")) {
-            try {
-                JSONObject resObj = new JSONObject(res);
-                String resInfo = resObj.getString("return");
-                JSONObject resInfoObj = new JSONObject(resInfo);
-                pauseState = resInfoObj.getString("status");
-            } catch (JSONException e) {
-                if (Config.debug)
-                    Log.e(TAG, "Error while checking saving vm: " + e.getMessage());
-            }
-            if (pauseState.toUpperCase().equals("FAILED")) {
-                Log.e(TAG, "Error: " + res);
-            }
-        }
-        if (pauseState.toUpperCase().equals("ACTIVE")) {
-            return MachineController.MachineStatus.Saving;
-        } else if (pauseState.toUpperCase().equals("COMPLETED")) {
-            return MachineController.MachineStatus.SaveCompleted;
-        } else if (pauseState.toUpperCase().equals("FAILED")) {
-            return MachineController.MachineStatus.SaveFailed;
-        }
-        //TODO: proper error handling with user messages
-        return MachineController.MachineStatus.Unknown;
-    }
-
-    private String processMigrationResponse(String response) {
-        String errorStr = null;
-        try {
-            JSONObject object = new JSONObject(response);
-            errorStr = object.getString("error");
-        } catch (Exception ex) {
-            if (Config.debug)
-                ex.printStackTrace();
-        }
-        if (errorStr != null) {
-            String descStr = null;
-
-            try {
-                JSONObject descObj = new JSONObject(errorStr);
-                descStr = descObj.getString("desc");
-            } catch (Exception ex) {
-                if (Config.debug)
-                    ex.printStackTrace();
-            }
-            return descStr;
-        }
-        return null;
     }
 
     public void sendMouseEvent(int button, int action, int relative, float x, float y) {

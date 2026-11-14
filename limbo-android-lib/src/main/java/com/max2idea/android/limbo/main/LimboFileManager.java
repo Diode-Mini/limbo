@@ -396,13 +396,29 @@ public class LimboFileManager extends ListActivity {
     }
 
     private void fillWithParent() {
+        // Android hides /storage, /storage/emulated and / from apps, so
+        // listFiles() returns null for them. Walking into one of those left the
+        // user with a list that only had "..", and going up again just kept
+        // bouncing between unreadable roots. Skip every ancestor we cannot
+        // list and land on the first browsable one (normally the external
+        // storage root).
+        File parent = currdir.getParentFile();
+        while (parent != null) {
+            File[] children = parent.listFiles();
+            if (children != null) {
+                currdir = parent;
+                currentDir.setText(currdir.getPath());
+                fill(children);
+                return;
+            }
+            parent = parent.getParentFile();
+        }
+
         if (currdir.getPath().equalsIgnoreCase("/")) {
             currentDir.setText(currdir.getPath());
             fill(currdir.listFiles());
         } else {
-            currdir = currdir.getParentFile();
-            currentDir.setText(currdir.getPath());
-            fill(currdir.listFiles());
+            ToastUtils.toastShort(this, getString(R.string.AccessDeniedCannotRetrieveDirectory));
         }
     }
 

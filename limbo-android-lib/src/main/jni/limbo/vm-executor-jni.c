@@ -23,11 +23,15 @@
 #include <errno.h>
 #include <malloc.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <unwind.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <android/log.h>
 #include "vm-executor-jni.h"
 #include "limbo_compat.h"
 
@@ -36,6 +40,305 @@
 
 static int started = 0;
 void * handle = 0;
+
+/* ------------------------------------------------------------------------ *
+ * QEMU output redirection.
+ *
+ * QEMU is linked as a shared object and driven through qemu_init(), so all of
+ * its diagnostics (error_report, assert failures, glib warnings, the SDL
+ * backend messages) go to the process' stderr.  Under Android fd 2 of an app
+ * process points at /dev/null, which is why a failing VM used to disappear
+ * without a single line in logcat.
+ *
+ * We install a pipe as fd 1/2 for the lifetime of the VM and pump it straight
+ * into logcat (tag "QEMU"), which is also what Limbo's "View Log" window
+ * reads, so there is no separate qemu.log to hunt for any more.
+ * ------------------------------------------------------------------------ */
+
+#define LIMBO_LOG_TAG "QEMU"
+#define LIMBO_LOG_LINE 1024
+
+static pthread_t limbo_log_thread_id;
+static int limbo_log_pipe[2] = { -1, -1 };
+static int limbo_log_saved_out = -1;
+static int limbo_log_saved_err = -1;
+static volatile int limbo_log_running = 0;
+
+static void limbo_log_emit(const char *line, int len)
+{
+    if (len <= 0)
+        return;
+    __android_log_write(ANDROID_LOG_INFO, LIMBO_LOG_TAG, line);
+}
+
+/*
+ * Some QEMU failures repeat the same line many times in a row (a sound card
+ * that cannot open its recording voice retries for every voice and every
+ * playback start).  In logcat that buries everything else, so remember the
+ * last few distinct lines and fold exact repeats.
+ */
+#define LIMBO_LOG_DEDUP_SLOTS 8
+#define LIMBO_LOG_DEDUP_TEXT  160
+#define LIMBO_LOG_DEDUP_SHOW  3
+
+struct limbo_log_dedup {
+    char text[LIMBO_LOG_DEDUP_TEXT];
+    int count;
+};
+
+static struct limbo_log_dedup limbo_log_dedup[LIMBO_LOG_DEDUP_SLOTS];
+static int limbo_log_dedup_next = 0;
+
+static void limbo_log_emit_dedup(const char *line, int len)
+{
+    int slot = -1;
+
+    for (int i = 0; i < LIMBO_LOG_DEDUP_SLOTS; i++) {
+        if (limbo_log_dedup[i].count > 0
+                && strncmp(limbo_log_dedup[i].text, line,
+                           LIMBO_LOG_DEDUP_TEXT - 1) == 0) {
+            slot = i;
+            break;
+        }
+    }
+
+    if (slot < 0) {
+        slot = limbo_log_dedup_next;
+        limbo_log_dedup_next = (limbo_log_dedup_next + 1) % LIMBO_LOG_DEDUP_SLOTS;
+        snprintf(limbo_log_dedup[slot].text, LIMBO_LOG_DEDUP_TEXT, "%s", line);
+        limbo_log_dedup[slot].count = 1;
+        limbo_log_emit(line, len);
+        return;
+    }
+
+    limbo_log_dedup[slot].count++;
+    if (limbo_log_dedup[slot].count <= LIMBO_LOG_DEDUP_SHOW)
+        limbo_log_emit(line, len);
+    else if (limbo_log_dedup[slot].count == LIMBO_LOG_DEDUP_SHOW + 1)
+        limbo_log_emit("(the line above repeats; further copies are merged)",
+                       strlen("(the line above repeats; further copies are merged)"));
+}
+
+static void *limbo_log_reader(void *arg)
+{
+    char chunk[4096];
+    char line[LIMBO_LOG_LINE];
+    int len = 0;
+
+    (void) arg;
+
+    for (;;) {
+        ssize_t n = read(limbo_log_pipe[0], chunk, sizeof(chunk));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;
+
+        for (ssize_t i = 0; i < n; i++) {
+            char c = chunk[i];
+            if (c == '\r')
+                continue;
+            if (c == '\n' || len >= LIMBO_LOG_LINE - 1) {
+                line[len] = '\0';
+                limbo_log_emit_dedup(line, len);
+                len = 0;
+            } else {
+                line[len++] = c;
+            }
+        }
+    }
+
+    line[len] = '\0';
+    limbo_log_emit_dedup(line, len);
+    return NULL;
+}
+
+/* Runs inside a signal handler: no stdio, no locks, no allocation. */
+static void limbo_crash_write(const char *s)
+{
+    char tmp[256];
+    size_t len = strlen(s);
+    size_t n = len < sizeof(tmp) - 1 ? len : sizeof(tmp) - 1;
+
+    /* logcat rejects embedded newlines, and the reader thread may not get a
+     * chance to drain the pipe before the process dies, so write directly. */
+    memcpy(tmp, s, n);
+    while (n > 0 && (tmp[n - 1] == '\n' || tmp[n - 1] == '\r'))
+        n--;
+    tmp[n] = '\0';
+
+    __android_log_write(ANDROID_LOG_ERROR, LIMBO_LOG_TAG, tmp);
+    (void) write(STDERR_FILENO, s, len);
+}
+
+struct limbo_bt_ctx {
+    int depth;
+};
+
+static _Unwind_Reason_Code limbo_bt_cb(struct _Unwind_Context *ctx, void *arg)
+{
+    struct limbo_bt_ctx *bt = (struct limbo_bt_ctx *) arg;
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    char buf[64];
+    int n;
+
+    n = snprintf(buf, sizeof(buf), "    #%-2d 0x%lx\n", bt->depth,
+                 (unsigned long) pc);
+    if (n > 0)
+        limbo_crash_write(buf);
+
+    return (++bt->depth < 24) ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+static void limbo_crash_handler(int sig, siginfo_t *si, void *uc)
+{
+    struct limbo_bt_ctx bt = { 0 };
+    char buf[128];
+    int n;
+
+    (void) uc;
+
+    n = snprintf(buf, sizeof(buf),
+                 "\n*** QEMU crashed: signal %d, fault addr %p ***\n",
+                 sig, si ? si->si_addr : NULL);
+    if (n > 0)
+        limbo_crash_write(buf);
+
+    _Unwind_Backtrace(limbo_bt_cb, &bt);
+    limbo_crash_write("*** end of backtrace ***\n");
+
+    /* Let the default handler run so Android still writes a tombstone. */
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void limbo_crash_install(void)
+{
+    static const int sigs[] = {
+        SIGSEGV, SIGABRT, SIGILL, SIGFPE, SIGBUS, SIGSYS, SIGTRAP
+    };
+    static char altstack[64 * 1024];
+    struct sigaction sa;
+    stack_t ss;
+
+    ss.ss_sp = altstack;
+    ss.ss_size = sizeof(altstack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = limbo_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        struct sigaction old;
+
+        /* Do not steal handlers QEMU (or SDL) installed itself. */
+        if (sigaction(sigs[i], NULL, &old) == 0 && old.sa_handler != SIG_DFL
+                && !(old.sa_flags & SA_SIGINFO))
+            continue;
+        sigaction(sigs[i], &sa, NULL);
+    }
+}
+
+static void limbo_log_start(void)
+{
+    if (limbo_log_running)
+        return;
+
+    limbo_crash_install();
+
+    if (pipe(limbo_log_pipe) != 0) {
+        limbo_log_pipe[0] = limbo_log_pipe[1] = -1;
+        return;
+    }
+
+    limbo_log_saved_out = dup(STDOUT_FILENO);
+    limbo_log_saved_err = dup(STDERR_FILENO);
+
+    /* QEMU prints a handful of unbuffered diagnostics during startup; without
+     * this they would sit in stdio buffers and only show up at exit. */
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+
+    dup2(limbo_log_pipe[1], STDOUT_FILENO);
+    dup2(limbo_log_pipe[1], STDERR_FILENO);
+
+    limbo_log_running = 1;
+    if (pthread_create(&limbo_log_thread_id, NULL, limbo_log_reader, NULL) != 0) {
+        limbo_log_running = 0;
+        dup2(limbo_log_saved_out, STDOUT_FILENO);
+        dup2(limbo_log_saved_err, STDERR_FILENO);
+        close(limbo_log_saved_out);
+        close(limbo_log_saved_err);
+        close(limbo_log_pipe[0]);
+        close(limbo_log_pipe[1]);
+        limbo_log_saved_out = limbo_log_saved_err = -1;
+        limbo_log_pipe[0] = limbo_log_pipe[1] = -1;
+    }
+}
+
+static void limbo_log_stop(void)
+{
+    if (!limbo_log_running)
+        return;
+
+    fflush(stdout);
+    fflush(stderr);
+
+    /* Detach fd 1/2 first, then close every writer so the reader sees EOF. */
+    if (limbo_log_saved_out >= 0) {
+        dup2(limbo_log_saved_out, STDOUT_FILENO);
+        close(limbo_log_saved_out);
+        limbo_log_saved_out = -1;
+    }
+    if (limbo_log_saved_err >= 0) {
+        dup2(limbo_log_saved_err, STDERR_FILENO);
+        close(limbo_log_saved_err);
+        limbo_log_saved_err = -1;
+    }
+    if (limbo_log_pipe[1] >= 0) {
+        close(limbo_log_pipe[1]);
+        limbo_log_pipe[1] = -1;
+    }
+
+    limbo_log_running = 0;
+    pthread_join(limbo_log_thread_id, NULL);
+
+    if (limbo_log_pipe[0] >= 0) {
+        close(limbo_log_pipe[0]);
+        limbo_log_pipe[0] = -1;
+    }
+}
+
+/* Echo the exact command line into the log first: when QEMU dies during
+ * startup the arguments are often the only hint about what went wrong. */
+static void limbo_log_begin(int argc, char **argv)
+{
+    char line[2048];
+
+    limbo_log_start();
+    if (!limbo_log_running)
+        return;
+
+    /* This line travels through fd 2 exactly like QEMU's own output.  If it
+     * never shows up in View Log, the capture chain itself is broken and
+     * nothing QEMU prints can appear either. */
+    fprintf(stderr, "limbo: log capture ready\n");
+    fflush(stderr);
+
+    limbo_log_emit("limbo: qemu starting", (int) strlen("limbo: qemu starting"));
+
+    /* One argument per line, like the old View Log listing. */
+    for (int i = 0; i < argc; i++) {
+        snprintf(line, sizeof(line), "  %2d: %s", i, argv[i]);
+        limbo_log_emit(line, (int) strlen(line));
+    }
+}
 
 void * loadLib(const char* lib_filename, const char * lib_path_str) {
 
@@ -74,7 +377,9 @@ int get_qemu_var(JNIEnv* env, jobject thiz, const char * var) {
     void * obj = dlsym (handle, var);
     const char *dlsym_error = dlerror();
     if (dlsym_error) {
-        LOGE("Cannot load symbol %s: %s\n", var, dlsym_error);
+        /* Optional compatibility hooks: older Limbo exported these, QEMU 11
+         * does not. Missing them is expected, so keep it out of logcat. */
+        LOGV("Cannot load symbol %s: %s\n", var, dlsym_error);
     	return -1;
     }
     int * var_ptr = (int *) obj;
@@ -88,7 +393,9 @@ void set_qemu_var(JNIEnv* env, jobject thiz, const char * var, jint jvalue){
     void * obj = dlsym (handle, var);
     const char *dlsym_error = dlerror();
     if (dlsym_error) {
-        LOGE("Cannot load symbol %s: %s\n", var, dlsym_error);
+        /* Optional compatibility hooks: older Limbo exported these, QEMU 11
+         * does not. Missing them is expected, so keep it out of logcat. */
+        LOGV("Cannot load symbol %s: %s\n", var, dlsym_error);
     	return;
     }
     int * var_ptr = (int *) obj;
@@ -114,31 +421,36 @@ JNIEXPORT void JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_setvncrefr
 }
 
 
+/*
+ * Refresh rates, in Hz.
+ *
+ * These used to poke "gui_refresh_interval_default"/"gui_refresh_interval_idle",
+ * globals that only existed in Limbo's old QEMU fork. QEMU 11 has neither, so
+ * dlsym() failed, the getter returned -1 and the UI happily printed
+ * 1000 / -1 = -1000 Hz while every slider move did nothing. The symbols below
+ * are exported by ui/sdl2.c in this tree.
+ */
 JNIEXPORT void JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_setSDLRefreshRateDefault(
 		JNIEnv* env, jobject thiz, jint jvalue) {
-    set_qemu_var(env, thiz, "gui_refresh_interval_default", jvalue);
+    set_qemu_var(env, thiz, "limbo_sdl_refresh_rate_busy", jvalue);
 }
 
 JNIEXPORT void JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_setSDLRefreshRateIdle(
 		JNIEnv* env, jobject thiz, jint jvalue) {
-            printf("setting sdl refresh rate idle: %d\n", jvalue);
-    set_qemu_var(env, thiz, "gui_refresh_interval_idle", jvalue);
+    set_qemu_var(env, thiz, "limbo_sdl_refresh_rate_idle", jvalue);
 }
 
 
 JNIEXPORT jint JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_getSDLRefreshRateDefault(
 		JNIEnv* env, jobject thiz) {
-    
-    int res = get_qemu_var(env, thiz, "gui_refresh_interval_default");
-    return res;
+
+    return get_qemu_var(env, thiz, "limbo_sdl_refresh_rate_busy");
 }
 
 JNIEXPORT jint JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_getSDLRefreshRateIdle(
 		JNIEnv* env, jobject thiz) {
 
-    int res = get_qemu_var(env, thiz, "gui_refresh_interval_idle");
-    printf("getting sdl refresh rate idle: %d\n", res);
-    return res;
+    return get_qemu_var(env, thiz, "limbo_sdl_refresh_rate_idle");
 }
 
 
@@ -162,7 +474,7 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
         JNIEnv* env, jobject thiz,
 		jstring storage_dir, jstring base_dir,
 		jstring lib_filename, jstring lib_path,
-		jint sdl_scale_hint,
+		jint sdl_scale_hint, jstring log_path_unused,
 		jobjectArray params) {
 	int res;
 	char res_msg[MSG_BUFSIZE + 1] = { 0 };
@@ -239,7 +551,10 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
         	handle = NULL;
         	return (*env)->NewStringUTF(env, dlsym_error);
         }
+        limbo_log_begin(argc, argv);
         qemu_main(argc, argv, NULL);
+        limbo_log_emit("limbo: qemu stopped", (int) strlen("limbo: qemu stopped"));
+        limbo_log_stop();
     } else { // new versions of qemu
         qemu_main_loop = (qemu_main_loop_t) dlsym(handle, "qemu_main_loop");
 	    dlsym_error = dlerror();
@@ -259,9 +574,12 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
         	return (*env)->NewStringUTF(env, dlsym_error);
         }
 
+        limbo_log_begin(argc, argv);
         qemu_main(argc, argv, NULL);
         qemu_main_loop();
         qemu_cleanup();
+        limbo_log_emit("limbo: qemu stopped", (int) strlen("limbo: qemu stopped"));
+        limbo_log_stop();
 	}
 
 	sprintf(res_msg, "Closing lib: %s", lib_path_str);
@@ -316,4 +634,3 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_stop(
 }
 
 // JNI End
-

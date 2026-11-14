@@ -18,20 +18,15 @@ Copyright (C) Max Kastanas 2012
  */
 package com.max2idea.android.limbo.machine;
 
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 import com.limbo.emu.lib.R;
-import com.max2idea.android.limbo.files.FileUtils;
 import com.max2idea.android.limbo.jni.MachineExecutorFactory;
 import com.max2idea.android.limbo.main.LimboApplication;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Observer;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Class communicates to the qemu process via the jni bridge MachineExecutor. It is responsible for
@@ -40,14 +35,11 @@ import java.util.concurrent.Executors;
 public class MachineController {
     private static final String TAG = "MachineController";
     private static MachineController mSingleton;
-    private final ExecutorService saveVmStatusExecutor = Executors.newFixedThreadPool(1);
     private final MachineExecutor machineExecutor;
     private final HashSet<OnMachineStatusChangeListener> onMachineStatusChangeListeners = new HashSet<>();
     private final HashSet<OnEventListener> onEventListeners = new HashSet<>();
     private final Class<MachineService> serviceClass;
     private final IMachineDatabase machineDatabase;
-    private boolean saveVmStatusTimerQuit;
-    private boolean promptedPausedVM;
     private Machine machine;
 
     private MachineController() {
@@ -147,92 +139,9 @@ public class MachineController {
         }).start();
     }
 
-    private MachineStatus checkSaveVMStatus() {
-        final MachineStatus saveVmStatus = machineExecutor.getSaveVMStatus();
-        if (saveVmStatus == MachineStatus.SaveCompleted) {
-            saveStateVMDB();
-            if (promptedPausedVM)
-                stopSaveVmStatusTimer();
-            getMachineExecutor().getMachine().setPaused(1);
-        }
-        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (saveVmStatus == MachineStatus.SaveCompleted) {
-                    MachineController.getInstance().promptedPausedVM = true;
-                    notifyMachineStatusChangeListeners(machine, saveVmStatus, null);
-                } else if (saveVmStatus == MachineStatus.SaveFailed) {
-                    notifyMachineStatusChangeListeners(machine, saveVmStatus, null);
-                }
-            }
-        }, 1000);
-        return saveVmStatus;
-    }
-
-    private void checkSaveStatus() {
-        while (!saveVmStatusTimerQuit) {
-            MachineStatus status = checkSaveVMStatus();
-            Log.d(TAG, "State Status: " + status);
-            if (status == MachineStatus.Unknown
-                    || status == MachineStatus.SaveCompleted
-                    || status == MachineStatus.SaveFailed
-            ) {
-                Log.d(TAG, "Saving state is done: " + status);
-                stopSaveVmStatusTimer();
-                return;
-            }
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException ex) {
-                ex.printStackTrace();
-            }
-        }
-        Log.d(TAG, "Save state complete");
-    }
-
-    private void stopSaveVmStatusTimer() {
-        saveVmStatusTimerQuit = true;
-    }
-
-    private void saveVmStatusTimerLoop() {
-        while (!saveVmStatusTimerQuit) {
-            checkSaveStatus();
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException ex) {
-                ex.printStackTrace();
-            }
-        }
-    }
-
-    private void execSaveVmStatusTimer() {
-        saveVmStatusExecutor.submit(new Runnable() {
-            public void run() {
-                startSaveVmStatusTimer();
-            }
-        });
-    }
-
-    private void startSaveVmStatusTimer() {
-        stopSaveVmStatusTimer();
-        saveVmStatusTimerQuit = false;
-        try {
-            saveVmStatusTimerLoop();
-        } catch (Exception ex) {
-            ex.printStackTrace();
-        }
-    }
-
-    void pausevm() {
-        new Thread(new Runnable() {
-            public void run() {
-                String error = machineExecutor.saveVM();
-                if (error != null)
-                    MachineController.getInstance().notifyMachineStatusChangeListeners(machine, MachineStatus.SaveFailed, error);
-                MachineController.getInstance().execSaveVmStatusTimer();
-            }
-        }).start();
-    }
+    // The legacy "Pause VM" fd: migration chain (saveVM + a status-polling
+    // timer) is gone. Saving is handled by VmStateManager via QMP migrate to
+    // a standalone file, and the PAUSED field is no longer written.
 
     private MachineExecutor getMachineExecutor() {
         return machineExecutor;
@@ -244,9 +153,8 @@ public class MachineController {
 
     void changeRemovableDevice(MachineProperty property, String value) {
         if (isRunning()) {
-            boolean res = getMachineExecutor().changeRemovableDevice(property, value);
-            if(!res)
-                value = null;
+            if (!getMachineExecutor().changeRemovableDevice(property, value))
+                return; // keep the current medium so the user can retry
         }
         switch (property) {
             case CDROM:
@@ -280,8 +188,8 @@ public class MachineController {
         return machineExecutor.getSdlRefreshRate(idle);
     }
 
-    void setSdlRefreshRate(int refreshMs, boolean idle) {
-        machineExecutor.setSdlRefreshRate(refreshMs, idle);
+    void setSdlRefreshRate(int refreshRateHz, boolean idle) {
+        machineExecutor.setSdlRefreshRate(refreshRateHz, idle);
     }
 
     public String getMachineName() {
@@ -332,12 +240,6 @@ public class MachineController {
 
     void setStoredMachine(String value) {
         setMachine(machineDatabase.getMachine(value));
-    }
-
-    //TODO: this should be accessible via a notifier and not directly
-    void saveStateVMDB() {
-        machineDatabase.updateMachineFieldAsync(
-                MachineController.getInstance().getMachine(), MachineProperty.PAUSED, 1 + "");
     }
 
     boolean createVM(String machineName) {

@@ -30,7 +30,7 @@
             android:layout_gravity="center|center_vertical"
             android:gravity="center|center_vertical"
             android:padding="10dp"
-            android:text="Audio"
+            android:text="@string/tab_audio"
             android:textSize="20sp"
             android:textStyle="bold" />
 
@@ -75,7 +75,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:text="Sound Card: "
+                android:text="@string/label_sound_card"
                 android:textSize="15sp" />
 
             <Spinner
@@ -86,6 +86,39 @@
                 android:gravity="right"
                 android:singleLine="true"
                 android:text=""
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <!-- Capture is opt-in: the guest only gets a microphone when this is on -->
+        <LinearLayout
+            android:id="@+id/miccfgl"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="10dp">
+
+            <CheckBox
+                android:id="@+id/miccfgcheck"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="left|center_vertical"
+                android:gravity="left|center_vertical"
+                android:paddingRight="5dp" />
+
+            <ImageView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:paddingRight="5dp"
+                android:src="@drawable/audiocard" />
+
+            <TextView
+                android:id="@+id/miccfgStr"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:text="@string/label_microphone"
                 android:textSize="15sp" />
         </LinearLayout>
     </LinearLayout>

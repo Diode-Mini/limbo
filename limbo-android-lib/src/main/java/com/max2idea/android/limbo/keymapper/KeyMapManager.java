@@ -363,56 +363,170 @@ public class KeyMapManager {
         promptAdvancedKey();
     }
 
-    private void promptAdvancedKey() {
+    /**
+     * The editor used to expose ten buttons only: the six modifiers, Fn and the
+     * three mouse buttons.  Everything else - the function row, the editing
+     * cluster, the arrows and the whole numeric keypad - could not be bound,
+     * which makes a normal 104-key guest impossible to drive from the screen.
+     * The full ANSI layout is listed below, split by group because a single
+     * 108 item list is unusable on a phone.
+     */
+    private static final String[] KEY_GROUP_TITLES = {
+            "主键区", "功能键", "编辑键", "方向键", "数字小键盘", "系统键", "鼠标键"
+    };
 
-        AlertDialog.Builder alertDialogBuilder = new AlertDialog.Builder(activity);
-        alertDialogBuilder.setTitle(R.string.SpecialKeysButtons);
-        final CharSequence[] items = new CharSequence[]{"Left Ctrl", "Right Ctrl", "Left Alt", "Right Alt",
-                "Left Shift", "Right Shift", "Fn", "Mouse Btn Left", "Mouse Btn Middle", "Mouse Btn Right"};
-        final int[] itemsKeyCodes = new int[]{KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT,
-                KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT, KeyEvent.KEYCODE_SHIFT_LEFT,
-                KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_FUNCTION, Config.SDL_MOUSE_LEFT,
-                Config.SDL_MOUSE_MIDDLE, Config.SDL_MOUSE_RIGHT
-        };
-        final boolean[] itemsEnabled = new boolean[items.length];
-        alertDialogBuilder.setMultiChoiceItems(items, itemsEnabled, new DialogInterface.OnMultiChoiceClickListener() {
+    private static final String[][] KEY_NAMES = {
+            {
+                    "Esc", "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Backspace",
+                    "Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\",
+                    "Caps Lock", "A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "Enter",
+                    "L Shift", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "/", "R Shift",
+                    "L Ctrl", "L Win", "L Alt", "Space", "R Alt", "R Win", "Menu", "R Ctrl"
+            },
+            {
+                    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+                    "Print Screen", "Scroll Lock", "Pause"
+            },
+            {"Insert", "Home", "Page Up", "Delete", "End", "Page Down"},
+            {"Up", "Down", "Left", "Right"},
+            {
+                    "Num Lock", "/", "*", "-", "7", "8", "9", "+", "4", "5", "6",
+                    "1", "2", "3", "Enter", "0", "."
+            },
+            {"Power", "Sleep", "Wake Up", "Calculator"},
+            {"Mouse Left", "Mouse Middle", "Mouse Right"}
+    };
+
+    private static final int[][] KEY_CODES = {
+            {
+                    KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_GRAVE,
+                    KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3,
+                    KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_6,
+                    KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_9,
+                    KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_EQUALS,
+                    KeyEvent.KEYCODE_DEL,
+                    KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_W,
+                    KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_T,
+                    KeyEvent.KEYCODE_Y, KeyEvent.KEYCODE_U, KeyEvent.KEYCODE_I,
+                    KeyEvent.KEYCODE_O, KeyEvent.KEYCODE_P, KeyEvent.KEYCODE_LEFT_BRACKET,
+                    KeyEvent.KEYCODE_RIGHT_BRACKET, KeyEvent.KEYCODE_BACKSLASH,
+                    KeyEvent.KEYCODE_CAPS_LOCK, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_S,
+                    KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_G,
+                    KeyEvent.KEYCODE_H, KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_K,
+                    KeyEvent.KEYCODE_L, KeyEvent.KEYCODE_SEMICOLON, KeyEvent.KEYCODE_APOSTROPHE,
+                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_Z,
+                    KeyEvent.KEYCODE_X, KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_V,
+                    KeyEvent.KEYCODE_B, KeyEvent.KEYCODE_N, KeyEvent.KEYCODE_M,
+                    KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_SLASH,
+                    KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_CTRL_LEFT,
+                    KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_ALT_LEFT,
+                    KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ALT_RIGHT,
+                    KeyEvent.KEYCODE_META_RIGHT, KeyEvent.KEYCODE_MENU,
+                    KeyEvent.KEYCODE_CTRL_RIGHT
+            },
+            {
+                    KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_F2, KeyEvent.KEYCODE_F3,
+                    KeyEvent.KEYCODE_F4, KeyEvent.KEYCODE_F5, KeyEvent.KEYCODE_F6,
+                    KeyEvent.KEYCODE_F7, KeyEvent.KEYCODE_F8, KeyEvent.KEYCODE_F9,
+                    KeyEvent.KEYCODE_F10, KeyEvent.KEYCODE_F11, KeyEvent.KEYCODE_F12,
+                    KeyEvent.KEYCODE_SYSRQ, KeyEvent.KEYCODE_SCROLL_LOCK, KeyEvent.KEYCODE_BREAK
+            },
+            {
+                    KeyEvent.KEYCODE_INSERT, KeyEvent.KEYCODE_MOVE_HOME,
+                    KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_FORWARD_DEL,
+                    KeyEvent.KEYCODE_MOVE_END, KeyEvent.KEYCODE_PAGE_DOWN
+            },
+            {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT
+            },
+            {
+                    KeyEvent.KEYCODE_NUM_LOCK, KeyEvent.KEYCODE_NUMPAD_DIVIDE,
+                    KeyEvent.KEYCODE_NUMPAD_MULTIPLY, KeyEvent.KEYCODE_NUMPAD_SUBTRACT,
+                    KeyEvent.KEYCODE_NUMPAD_7, KeyEvent.KEYCODE_NUMPAD_8,
+                    KeyEvent.KEYCODE_NUMPAD_9, KeyEvent.KEYCODE_NUMPAD_ADD,
+                    KeyEvent.KEYCODE_NUMPAD_4, KeyEvent.KEYCODE_NUMPAD_5,
+                    KeyEvent.KEYCODE_NUMPAD_6, KeyEvent.KEYCODE_NUMPAD_1,
+                    KeyEvent.KEYCODE_NUMPAD_2, KeyEvent.KEYCODE_NUMPAD_3,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_NUMPAD_0,
+                    KeyEvent.KEYCODE_NUMPAD_DOT
+            },
+            {
+                    KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_SLEEP,
+                    KeyEvent.KEYCODE_WAKEUP, KeyEvent.KEYCODE_CALCULATOR
+            },
+            {Config.SDL_MOUSE_LEFT, Config.SDL_MOUSE_MIDDLE, Config.SDL_MOUSE_RIGHT}
+    };
+
+    private static final int MOUSE_GROUP = 6;
+
+    private void promptAdvancedKey() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+        builder.setTitle(R.string.SpecialKeysButtons);
+        builder.setItems(KEY_GROUP_TITLES, new DialogInterface.OnClickListener() {
             @Override
-            public void onClick(DialogInterface dialogInterface, int i, boolean b) {
+            public void onClick(DialogInterface dialog, int which) {
+                promptKeyGroup(which);
+            }
+        });
+        builder.show();
+    }
+
+    private void promptKeyGroup(final int group) {
+        final String[] names = KEY_NAMES[group];
+        final int[] codes = KEY_CODES[group];
+        final boolean[] checked = new boolean[names.length];
+
+        // Pre-check whatever the selected button already carries.
+        if (keySurfaceView != null && keySurfaceView.pointers.size() > 0) {
+            KeyMapper.KeyMapping current = keySurfaceView.pointers.values().iterator().next();
+            List<Integer> existing = group == MOUSE_GROUP
+                    ? current.getMouseButtons() : current.getKeyCodes();
+            for (int i = 0; i < codes.length; i++)
+                checked[i] = existing.contains(codes[i]);
+        }
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+        builder.setTitle(KEY_GROUP_TITLES[group]);
+        builder.setMultiChoiceItems(names, checked, new DialogInterface.OnMultiChoiceClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which, boolean isChecked) {
+                checked[which] = isChecked;
                 int selected = 0;
-                for (boolean value : itemsEnabled) {
+                for (boolean value : checked) {
                     if (value)
                         selected++;
                 }
-                if (selected == KeyMapper.KeyMapping.MAX_KEY_MOUSE_BTNS)
+                if (selected > KeyMapper.KeyMapping.MAX_KEY_MOUSE_BTNS)
                     ToastUtils.toastShort(activity, activity.getString(R.string.TooManyKeysButtons));
-                itemsEnabled[i] = b;
             }
         });
-        final AlertDialog alertDialog = alertDialogBuilder.create();
-        alertDialog.setButton(DialogInterface.BUTTON_POSITIVE, activity.getString(android.R.string.ok),
-                new DialogInterface.OnClickListener() {
+        builder.setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
             @Override
-            public void onClick(DialogInterface dialogInterface, int i) {
-                for (int k = 0; k < itemsEnabled.length; k++) {
-                    if (itemsEnabled[k]) {
-                        if (keySurfaceView != null && keySurfaceView.pointers.size() > 0) {
-                            // XXX: we should only have only button pressed under edit mode
-                            for (KeyMapper.KeyMapping keyMapping : keySurfaceView.pointers.values()) {
-                                if (k < 7)
-                                    keyMapping.addKeyCode(itemsKeyCodes[k], null);
-                                else
-                                    keyMapping.addMouseButton(itemsKeyCodes[k]);
-                                break;
-                            }
-                            saveKeyMappers();
-                            keySurfaceView.paint(false);
-                        }
-                    }
-                }
-                alertDialog.dismiss();
+            public void onClick(DialogInterface dialog, int which) {
+                applyKeyGroup(group, codes, checked);
             }
         });
-        alertDialog.show();
+        builder.setNegativeButton(android.R.string.cancel, null);
+        builder.show();
+    }
+
+    private void applyKeyGroup(int group, int[] codes, boolean[] checked) {
+        if (keySurfaceView == null || keySurfaceView.pointers.size() == 0)
+            return;
+        for (KeyMapper.KeyMapping keyMapping : keySurfaceView.pointers.values()) {
+            for (int i = 0; i < codes.length; i++) {
+                if (!checked[i])
+                    continue;
+                if (group == MOUSE_GROUP)
+                    keyMapping.addMouseButton(codes[i]);
+                else
+                    keyMapping.addKeyCode(codes[i], null);
+            }
+            break;
+        }
+        saveKeyMappers();
+        keySurfaceView.paint(false);
     }
 
     public void promptKeyMapperName() {

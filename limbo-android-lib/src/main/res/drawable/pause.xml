@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from Adwaita symbolic (GNOME), CC-BY-SA 3.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:pathData="M3 1h3c.550781 0 1 .449219 1 1v12c0 .550781-.449219 1-1 1H3c-.550781 0-1-.449219-1-1V2c0-.550781.449219-1 1-1m0 0"
+        android:fillColor="#e6e6e6" />
+    <path
+        android:pathData="M10 1h3c.550781 0 1 .449219 1 1v12c0 .550781-.449219 1-1 1h-3c-.550781 0-1-.449219-1-1V2c0-.550781.449219-1 1-1m0 0"
+        android:fillColor="#e6e6e6" />
+</vector>

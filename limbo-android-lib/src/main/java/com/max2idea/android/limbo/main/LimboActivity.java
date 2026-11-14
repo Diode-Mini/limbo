@@ -18,19 +18,24 @@
  */
 package com.max2idea.android.limbo.main;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StrictMode;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -77,7 +82,10 @@ import com.max2idea.android.limbo.machine.MachineController.MachineStatus;
 import com.max2idea.android.limbo.machine.MachineExporter;
 import com.max2idea.android.limbo.machine.MachineFilePaths;
 import com.max2idea.android.limbo.machine.MachineImporter;
+import com.max2idea.android.limbo.machine.MachineInterface;
 import com.max2idea.android.limbo.machine.MachineProperty;
+import com.max2idea.android.limbo.machine.VgaMemory;
+import com.max2idea.android.limbo.jni.VMExecutor;
 import com.max2idea.android.limbo.network.NetworkUtils;
 import com.max2idea.android.limbo.toast.ToastUtils;
 import com.max2idea.android.limbo.ui.SpinnerAdapter;
@@ -146,28 +154,34 @@ public class LimboActivity extends AppCompatActivity
 
     //removable
     private Spinner mCD;
+    private Spinner mCD2;
     private Spinner mFDA;
     private Spinner mFDB;
     private Spinner mSD;
     private CheckBox mCDenable;
+    private CheckBox mCD2enable;
     private CheckBox mFDAenable;
     private CheckBox mFDBenable;
     private CheckBox mSDenable;
     private ImageView mCDOptions;
+    private ImageView mCD2Options;
 
     // misc
     private Spinner mRamSize;
     private Spinner mBootDevices;
+    private Spinner mBios;
     private Spinner mNetworkCard;
     private Spinner mNetConfig;
     private Spinner mVGAConfig;
+    private Spinner mVgaMem;
+    private View mVgaMemRow;
     private Spinner mSoundCard;
+    private CheckBox mMicrophone;
     private Spinner mUI;
     private CheckBox mDisableACPI;
     private CheckBox mDisableHPET;
-    private CheckBox mDisableTSC;
-    private CheckBox mEnableKVM;
     private CheckBox mEnableMTTCG;
+    private Spinner mUsbController;
     private Spinner mKeyboard;
     private Spinner mMouse;
 
@@ -270,9 +284,10 @@ public class LimboActivity extends AppCompatActivity
 
     private void disableRemovableDiskListeners() {
         disableRemovableDiskListener(mCDenable, mCD);
-        disableRemovableDiskListener(mCDenable, mCD);
-        disableRemovableDiskListener(mCDenable, mCD);
-        disableRemovableDiskListener(mCDenable, mCD);
+        disableRemovableDiskListener(mCD2enable, mCD2);
+        disableRemovableDiskListener(mFDAenable, mFDA);
+        disableRemovableDiskListener(mFDBenable, mFDB);
+        disableRemovableDiskListener(mSDenable, mSD);
     }
 
     private void disableRemovableDiskListener(CheckBox enableDrive, Spinner spinner) {
@@ -282,6 +297,7 @@ public class LimboActivity extends AppCompatActivity
 
     private void enableRemovableDiskListeners() {
         enableRemovableDiskListener(mCD, mCDenable, mCDOptions, MachineProperty.CDROM, FileType.CDROM);
+        enableRemovableDiskListener(mCD2, mCD2enable, mCD2Options, MachineProperty.CDROM2, FileType.CDROM2);
         enableRemovableDiskListener(mFDA, mFDAenable, null, MachineProperty.FDA, FileType.FDA);
         enableRemovableDiskListener(mFDB, mFDBenable, null, MachineProperty.FDB, FileType.FDB);
         enableRemovableDiskListener(mSD, mSDenable, null, MachineProperty.SD, FileType.SD);
@@ -373,14 +389,12 @@ public class LimboActivity extends AppCompatActivity
                 if (getMachine() == null)
                     return;
                 final String cpuNum = (String) ((ArrayAdapter<?>) mCPUNum.getAdapter()).getItem(position);
-                if (position > 0 && getMachine().getEnableMTTCG() != 1 && getMachine().getEnableKVM() != 1 && !firstMTTCGCheck) {
+                if (position > 0 && getMachine().getEnableMTTCG() != 1 && !Config.isKvmUsable() && !firstMTTCGCheck) {
                     firstMTTCGCheck = true;
                     promptMultiCPU(cpuNum);
                 } else {
                     notifyFieldChange(MachineProperty.CPUNUM, cpuNum);
                 }
-                mDisableTSC.setChecked(position > 0 && (LimboApplication.arch == Config.Arch.x86 ||
-                        LimboApplication.arch == Config.Arch.x86_64));
             }
 
             public void onNothingSelected(AdapterView<?> parentView) {
@@ -453,6 +467,19 @@ public class LimboActivity extends AppCompatActivity
             }
         });
 
+        mBios.setOnItemSelectedListener(new OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
+                if (getMachine() == null)
+                    return;
+
+                String bios = (String) ((ArrayAdapter<?>) mBios.getAdapter()).getItem(position);
+                notifyFieldChange(MachineProperty.BIOS, bios);
+            }
+
+            public void onNothingSelected(AdapterView<?> parentView) {
+            }
+        });
+
         mNetConfig.setOnItemSelectedListener(new OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
                 if (getMachine() == null)
@@ -502,8 +529,15 @@ public class LimboActivity extends AppCompatActivity
             public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
                 if (getMachine() == null)
                     return;
-                String vgacfg = (String) ((ArrayAdapter<?>) mVGAConfig.getAdapter()).getItem(position);
+                String label = (String) ((ArrayAdapter<?>) mVGAConfig.getAdapter()).getItem(position);
+                // The list shows names like "ATI Rage 128 Pro"; the database
+                // keeps the value QEMU understands.
+                String vgacfg = ArchDefinitions.vgaValueOfDisplay(label);
                 notifyFieldChange(MachineProperty.VGA, vgacfg);
+                // Each adapter accepts a different set of sizes, and Machine
+                // drops a size the new adapter cannot take, so rebuild the row
+                // from the state it settled on.
+                setupVgaMemory(vgacfg, getMachine().getVgaMemory());
             }
 
             public void onNothingSelected(AdapterView<?> parentView) {
@@ -516,9 +550,27 @@ public class LimboActivity extends AppCompatActivity
                     return;
                 String sndcfg = (String) ((ArrayAdapter<?>) mSoundCard.getAdapter()).getItem(position);
                 notifyFieldChange(MachineProperty.SOUNDCARD, sndcfg);
+                // Without a card there is nothing to record from.
+                mMicrophone.setEnabled(hasSoundCard() && mSoundCard.isEnabled());
             }
 
             public void onNothingSelected(AdapterView<?> parentView) {
+            }
+        });
+
+        mMicrophone.setOnCheckedChangeListener(new OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
+                if (getMachine() == null)
+                    return;
+                if (isChecked && needsRecordAudioPermission()) {
+                    /* Opting in here is the only place that asks for the
+                     * permission. Starting a VM never prompts any more, so a VM
+                     * without a microphone simply carries on. */
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                            REQUEST_RECORD_AUDIO);
+                    return;
+                }
+                notifyFieldChange(MachineProperty.MICROPHONE, isChecked);
             }
         });
 
@@ -535,14 +587,6 @@ public class LimboActivity extends AppCompatActivity
                 if (getMachine() == null)
                     return;
                 notifyFieldChange(MachineProperty.DISABLE_HPET, isChecked);
-            }
-        });
-
-        mDisableTSC.setOnCheckedChangeListener(new OnCheckedChangeListener() {
-            public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
-                if (getMachine() == null)
-                    return;
-                notifyFieldChange(MachineProperty.DISABLE_TSC, isChecked);
             }
         });
 
@@ -603,20 +647,6 @@ public class LimboActivity extends AppCompatActivity
         mAppend.setOnClickListener(resetClickListener);
         mHOSTFWD.setOnClickListener(resetClickListener);
         mExtraParams.setOnClickListener(resetClickListener);
-        mEnableKVM.setOnCheckedChangeListener(new OnCheckedChangeListener() {
-            public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
-                if (getMachine() == null)
-                    return;
-                if (isChecked) {
-                    promptKVM();
-                } else {
-                    notifyFieldChange(MachineProperty.ENABLE_KVM, isChecked);
-                }
-
-            }
-
-        });
-
         mEnableMTTCG.setOnCheckedChangeListener(new OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
                 if (getMachine() == null)
@@ -650,6 +680,22 @@ public class LimboActivity extends AppCompatActivity
             public void onNothingSelected(AdapterView<?> parentView) {
             }
         });
+
+        mUsbController.setOnItemSelectedListener(new OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
+                if (getMachine() == null)
+                    return;
+                String controller = (String) ((ArrayAdapter<?>) mUsbController.getAdapter()).getItem(position);
+                // "Default" is just a friendlier name for the stored value
+                // "none": no -device, the machine type keeps its own controller.
+                if ("Default".equals(controller))
+                    controller = "none";
+                notifyFieldChange(MachineProperty.USB_CONTROLLER, controller);
+            }
+
+            public void onNothingSelected(AdapterView<?> parentView) {
+            }
+        });
     }
 
     private void setCPUOptions() {
@@ -657,11 +703,9 @@ public class LimboActivity extends AppCompatActivity
                 (LimboApplication.arch == Config.Arch.x86 || LimboApplication.arch == Config.Arch.x86_64)) {
             mDisableACPI.setEnabled(true);
             mDisableHPET.setEnabled(true);
-            mDisableTSC.setEnabled(true);
         } else {
             mDisableACPI.setEnabled(false);
             mDisableHPET.setEnabled(false);
-            mDisableTSC.setEnabled(false);
         }
     }
 
@@ -673,43 +717,10 @@ public class LimboActivity extends AppCompatActivity
         }
     }
 
-    private void promptKVM() {
-        DialogInterface.OnClickListener okListener = new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface dialog, int which) {
-                notifyFieldChange(MachineProperty.ENABLE_KVM, true);
-                mEnableMTTCG.setChecked(false);
-            }
-        };
-
-        DialogInterface.OnClickListener cancelListener =
-                new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
-                        mEnableKVM.setChecked(false);
-                        notifyFieldChange(MachineProperty.ENABLE_KVM, false);
-                    }
-                };
-
-        DialogInterface.OnClickListener helpListener =
-                new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
-                        mEnableKVM.setChecked(false);
-                        notifyFieldChange(MachineProperty.ENABLE_KVM, false);
-                        LimboActivityCommon.goToURL(LimboActivity.this, Config.kvmLink);
-                    }
-                };
-
-        DialogUtils.UIAlert(LimboActivity.this, getString(R.string.EnableKVM),
-                getString(R.string.EnableKVMWarning),
-                16, false, getString(android.R.string.ok),
-                okListener, getString(android.R.string.cancel),
-                cancelListener, getString(R.string.KVMHelp), helpListener);
-    }
-
     private void promptEnableMTTCG() {
         DialogInterface.OnClickListener okListener = new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface dialog, int which) {
                 notifyFieldChange(MachineProperty.ENABLE_MTTCG, true);
-                mEnableKVM.setChecked(false);
             }
         };
         DialogInterface.OnClickListener cancelListener =
@@ -755,8 +766,6 @@ public class LimboActivity extends AppCompatActivity
                 };
         DialogUtils.UIAlert(LimboActivity.this, getString(R.string.multipleVCPU),
                 getString(R.string.multipleVCPUWarning)
-                        + ((LimboApplication.arch == Config.Arch.x86_64) ?
-                        getString(R.string.disableTSCInstructions) : "")
                         + " " + getString(R.string.DoYouWantToContinue),
                 16, false, getString(android.R.string.ok), okListener,
                 getString(android.R.string.cancel), cancelListener, getString(R.string.vCPUHelp), helpListener);
@@ -803,53 +812,97 @@ public class LimboActivity extends AppCompatActivity
         });
     }
 
+    /**
+     * Two level picker: the first dialog lists the buses, and SCSI opens a
+     * second one with the host adapters QEMU can emulate. Every other bus has
+     * exactly one controller, so there is nothing to choose there.
+     */
     private void promptDriveInterface(final MachineProperty machineDriveName) {
-        if(getMachine() == null)
+        if (getMachine() == null)
             return;
 
-        final String[] items = {
-                "ide",
-                "scsi",
-                "virtio"
-        };
-        final AlertDialog.Builder mBuilder = new AlertDialog.Builder(this);
+        final boolean cdrom = machineDriveName == MachineProperty.CDROM
+                || machineDriveName == MachineProperty.CDROM2;
+        final MachineInterface.Bus[] buses = MachineInterface.getBuses(cdrom);
+        final String current = getMachineInterfaceValue(machineDriveName);
+        final String currentBus = MachineInterface.busOf(current);
+
+        String[] labels = new String[buses.length];
+        int selected = 0;
+        for (int i = 0; i < buses.length; i++) {
+            labels[i] = buses[i].label;
+            if (MachineInterface.busOf(buses[i].id).equals(currentBus))
+                selected = i;
+        }
+
+        AlertDialog.Builder mBuilder = new AlertDialog.Builder(this);
         mBuilder.setTitle(machineDriveName + " " + getString(R.string.Interface));
-        int driveInterface = getMachineInterface(machineDriveName, items);
-        mBuilder.setSingleChoiceItems(items, driveInterface, new DialogInterface.OnClickListener() {
+        mBuilder.setSingleChoiceItems(labels, selected, new DialogInterface.OnClickListener() {
             @Override
-            public void onClick(DialogInterface dialog, int i) {
-                notifyFieldChange(MachineProperty.MEDIA_INTERFACE, new Object[] {machineDriveName, items[i]});
+            public void onClick(DialogInterface dialog, int which) {
+                dialog.dismiss();
+                MachineInterface.Bus bus = buses[which];
+                if (MachineInterface.isScsi(bus.id)) {
+                    promptScsiController(machineDriveName,
+                            MachineInterface.scsiController(current));
+                } else {
+                    notifyFieldChange(MachineProperty.MEDIA_INTERFACE,
+                            new Object[]{machineDriveName, bus.id});
+                }
+            }
+        });
+        mBuilder.show();
+    }
+
+    private void promptScsiController(final MachineProperty machineDriveName, String current) {
+        final MachineInterface.Controller[] controllers = MachineInterface.getScsiControllers();
+        String[] items = new String[controllers.length];
+        for (int i = 0; i < controllers.length; i++) {
+            // A plain single-choice row is one line only, so the note goes on
+            // a second line of the same string and a dot marks the current one.
+            String mark = controllers[i].device.equals(current) ? "● " : "○ ";
+            items[i] = mark + controllers[i].device + "\n" + controllers[i].note;
+        }
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                R.layout.dialog_interface_item, items);
+        AlertDialog.Builder mBuilder = new AlertDialog.Builder(this);
+        mBuilder.setTitle(getString(R.string.scsi_controller));
+        mBuilder.setAdapter(adapter, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                notifyFieldChange(MachineProperty.MEDIA_INTERFACE,
+                        new Object[]{machineDriveName,
+                                MachineInterface.scsi(controllers[which].device)});
                 dialog.dismiss();
             }
         });
-        final AlertDialog alertDialog = mBuilder.create();
-        alertDialog.show();
+        mBuilder.show();
     }
 
-    private int getMachineInterface(MachineProperty machineDriveName, String[] items) {
-        String hdInterfaceStr = null;
-        switch(machineDriveName) {
+    private String getMachineInterfaceValue(MachineProperty machineDriveName) {
+        String value = null;
+        switch (machineDriveName) {
             case HDA:
-                hdInterfaceStr = getMachine().getHdaInterface();
+                value = getMachine().getHdaInterface();
                 break;
             case HDB:
-                hdInterfaceStr = getMachine().getHdbInterface();
+                value = getMachine().getHdbInterface();
                 break;
             case HDC:
-                hdInterfaceStr = getMachine().getHdcInterface();
+                value = getMachine().getHdcInterface();
                 break;
             case HDD:
-                hdInterfaceStr = getMachine().getHddInterface();
+                value = getMachine().getHddInterface();
                 break;
             case CDROM:
-                hdInterfaceStr = getMachine().getCDInterface();
+                value = getMachine().getCDInterface();
+                break;
+            case CDROM2:
+                value = getMachine().getCD2Interface();
                 break;
         }
-        for(int i=0; i<items.length; i++) {
-            if(items[i].equals(hdInterfaceStr))
-                return i;
-        }
-        return 0;
+        return value == null || value.isEmpty() ? MachineInterface.IDE : value;
     }
 
     public void setupSharedFolderDisk() {
@@ -904,14 +957,14 @@ public class LimboActivity extends AppCompatActivity
         mUI.setOnItemSelectedListener(null);
         mKeyboard.setOnItemSelectedListener(null);
         mMouse.setOnItemSelectedListener(null);
+        if (mUsbController != null)
+            mUsbController.setOnItemSelectedListener(null);
         mMachineType.setOnItemSelectedListener(null);
         mCPU.setOnItemSelectedListener(null);
         mCPUNum.setOnItemSelectedListener(null);
         mRamSize.setOnItemSelectedListener(null);
         mDisableACPI.setOnCheckedChangeListener(null);
         mDisableHPET.setOnCheckedChangeListener(null);
-        mDisableTSC.setOnCheckedChangeListener(null);
-        mEnableKVM.setOnCheckedChangeListener(null);
         mEnableMTTCG.setOnCheckedChangeListener(null);
         mHDA.setOnItemSelectedListener(null);
         mHDB.setOnItemSelectedListener(null);
@@ -924,6 +977,7 @@ public class LimboActivity extends AppCompatActivity
         mAppend.setOnFocusChangeListener(null);
         mVGAConfig.setOnItemSelectedListener(null);
         mSoundCard.setOnItemSelectedListener(null);
+        mMicrophone.setOnCheckedChangeListener(null);
         mNetConfig.setOnItemSelectedListener(null);
         mNetworkCard.setOnItemSelectedListener(null);
         mDNS.setOnFocusChangeListener(null);
@@ -949,6 +1003,7 @@ public class LimboActivity extends AppCompatActivity
         checkFirstLaunch();
         setupToolbar();
         checkUpdate();
+        FileUtils.startLogging();
         checkLog();
         checkAndLoadLibs();
         restore();
@@ -1011,6 +1066,7 @@ public class LimboActivity extends AppCompatActivity
         addDiskMapping(FileType.SHARED_DIR, mSharedFolder, null, MachineProperty.SHARED_FOLDER);
 
         addDiskMapping(FileType.CDROM, mCD, mCDenable, MachineProperty.CDROM);
+        addDiskMapping(FileType.CDROM2, mCD2, mCD2enable, MachineProperty.CDROM2);
         addDiskMapping(FileType.FDA, mFDA, mFDAenable, MachineProperty.FDA);
         addDiskMapping(FileType.FDB, mFDB, mFDBenable, MachineProperty.FDB);
         addDiskMapping(FileType.SD, mSD, mSDenable, MachineProperty.SD);
@@ -1072,19 +1128,10 @@ public class LimboActivity extends AppCompatActivity
 
         mStart.setOnClickListener(new OnClickListener() {
             public void onClick(View view) {
-                if (!Config.loadNativeLibsEarly && Config.loadNativeLibsMainThread) {
-                    setupNativeLibs();
-                }
-                Thread thread = new Thread(new Runnable() {
-                    public void run() {
-                        if (!Config.loadNativeLibsEarly && !Config.loadNativeLibsMainThread) {
-                            setupNativeLibs();
-                        }
-                        onStartButton();
-                    }
-                });
-                thread.setPriority(Thread.MIN_PRIORITY);
-                thread.start();
+                /* No permission prompt here on purpose: a microphone is opt-in
+                 * through the audio settings row, and asking on every start
+                 * interrupted devices that never record anyway. */
+                startVMThread();
             }
         });
         mPause.setOnClickListener(new OnClickListener() {
@@ -1104,16 +1151,18 @@ public class LimboActivity extends AppCompatActivity
         });
     }
 
-    private void onPauseButton() {
-        if (MachineController.getInstance().isRunning()) {
-            if (MachineController.getInstance().isVNCEnabled())
-                LimboActivityCommon.promptPause(this, viewListener);
-            else {
-                LimboSDLActivity.pendingPause = true;
-                startSDL();
-            }
-        }
+    private boolean hasSoundCard() {
+        if (getMachine() == null)
+            return false;
+        String card = getMachine().getSoundCard();
+        return card != null && !card.isEmpty() && !card.equalsIgnoreCase("None");
+    }
 
+    private void onPauseButton() {
+        // "Save VM" no longer needs to enter the SDL activity: QMP is reachable
+        // while the VM is running in the background.
+        if (MachineController.getInstance().isRunning())
+            LimboActivityCommon.promptSaveVM(this, viewListener);
     }
 
     private void savePendingEditText() {
@@ -1157,6 +1206,9 @@ public class LimboActivity extends AppCompatActivity
     //XXX: this needs to be called from the main thread otherwise
     //  qemu crashes when it is started later
     public void setupNativeLibs() {
+        // UI-only build: native libraries are not packaged in this APK.
+        if (Config.UI_ONLY)
+            return;
         if (libLoaded)
             return;
         //Compatibility lib
@@ -1236,6 +1288,7 @@ public class LimboActivity extends AppCompatActivity
         populateRAM();
         populateDisks();
         populateBootDevices();
+        populateBios();
         populateNet();
         populateNetDevices(null);
         populateVGA();
@@ -1243,6 +1296,7 @@ public class LimboActivity extends AppCompatActivity
         populateUI();
         populateKeyboardLayout();
         populateMouse();
+        populateUsbControllers();
     }
 
     private void populateDisks() {
@@ -1256,6 +1310,7 @@ public class LimboActivity extends AppCompatActivity
 
         //removables drives
         populateDiskAdapter(mCD, FileType.CDROM, false);
+        populateDiskAdapter(mCD2, FileType.CDROM2, false);
         populateDiskAdapter(mFDA, FileType.FDA, false);
         populateDiskAdapter(mFDB, FileType.FDB, false);
         populateDiskAdapter(mSD, FileType.SD, false);
@@ -1358,6 +1413,7 @@ public class LimboActivity extends AppCompatActivity
 
     private void unlockRemovableDevices(boolean flag) {
         mCDenable.setEnabled(flag);
+        mCD2enable.setEnabled(flag);
         mFDAenable.setEnabled(flag);
         mFDBenable.setEnabled(flag);
         mSDenable.setEnabled(flag);
@@ -1370,13 +1426,19 @@ public class LimboActivity extends AppCompatActivity
 
     private void enableRemovableDiskValues(boolean flag) {
         mCD.setEnabled(flag && mCDenable.isChecked());
+        mCD2.setEnabled(flag && mCD2enable.isChecked());
         mFDA.setEnabled(flag && mFDAenable.isChecked());
         mFDB.setEnabled(flag && mFDBenable.isChecked());
         mSD.setEnabled(flag && mSDenable.isChecked());
     }
 
     private void enableNonRemovableDeviceOptions(boolean flag) {
-        if (MachineController.getInstance().isRunning())
+        // A saved migration stream is tied to the exact hardware configuration;
+        // changing it would make -incoming fail. Lock it like a running VM, but
+        // leave removable media (CD/floppy/SD) editable.
+        if (MachineController.getInstance().isRunning()
+                || (getMachine() != null
+                    && com.max2idea.android.limbo.machine.VmStateManager.isSaved(getMachine().getName())))
             flag = false;
 
         //ui
@@ -1389,7 +1451,6 @@ public class LimboActivity extends AppCompatActivity
         mCPU.setEnabled(flag);
         mCPUNum.setEnabled(flag);
         mRamSize.setEnabled(flag);
-        mEnableKVM.setEnabled(flag && Config.enableKVM);
         mEnableMTTCG.setEnabled(flag && Config.enableMTTCG);
 
         //drives
@@ -1405,20 +1466,27 @@ public class LimboActivity extends AppCompatActivity
 
         //boot
         mBootDevices.setEnabled(flag);
+        if (mBios != null)
+            mBios.setEnabled(flag);
         mKernel.setEnabled(flag);
         mInitrd.setEnabled(flag);
         mAppend.setEnabled(flag);
 
         //graphics
         mVGAConfig.setEnabled(flag);
+        if (mVgaMem != null)
+            mVgaMem.setEnabled(flag);
 
         //audio
         if (Config.enableSDLSound && getMachine() != null
                 && getMachine().getEnableVNC() != 1
-                && getMachine().getPaused() == 0)
+                && getMachine().getPaused() == 0) {
             mSoundCard.setEnabled(flag);
-        else
+            mMicrophone.setEnabled(flag && hasSoundCard());
+        } else {
             mSoundCard.setEnabled(false);
+            mMicrophone.setEnabled(false);
+        }
 
         //net
         mNetConfig.setEnabled(flag);
@@ -1429,13 +1497,55 @@ public class LimboActivity extends AppCompatActivity
         //advanced
         mDisableACPI.setEnabled(flag);
         mDisableHPET.setEnabled(flag);
-        mDisableTSC.setEnabled(flag);
+        if (mUsbController != null)
+            mUsbController.setEnabled(flag);
         mExtraParams.setEnabled(flag);
 
     }
 
     // Main event function
     // Retrives values from saved preferences
+    private void startVMThread() {
+        if (!Config.loadNativeLibsEarly && Config.loadNativeLibsMainThread) {
+            setupNativeLibs();
+        }
+        Thread thread = new Thread(new Runnable() {
+            public void run() {
+                if (!Config.loadNativeLibsEarly && !Config.loadNativeLibsMainThread) {
+                    setupNativeLibs();
+                }
+                onStartButton();
+            }
+        });
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.start();
+    }
+
+    private static final int REQUEST_RECORD_AUDIO = 3001;
+
+    private boolean needsRecordAudioPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M)
+            return false;
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (mMicrophone != null)
+                mMicrophone.setChecked(granted);
+            if (!granted) {
+                notifyFieldChange(MachineProperty.MICROPHONE, false);
+                ToastUtils.toastShort(this, getString(R.string.microphone_permission_denied));
+            }
+        }
+    }
+
     private void onStartButton() {
 
         if (mMachine.getSelectedItemPosition() == 0 || getMachine() == null) {
@@ -1458,6 +1568,15 @@ public class LimboActivity extends AppCompatActivity
 
         // XXX: save the user defined dns server before we start the vm
         LimboSettingsManager.setDNSServer(this, mDNS.getText().toString());
+
+        /* The permission can be revoked in Android settings while the machine
+         * keeps microphone=1, and a capture stream that cannot open would stall
+         * the VM. Drop the flag instead of starting with a doomed voice. */
+        if (getMachine().getMicrophone() && needsRecordAudioPermission()) {
+            notifyFieldChange(MachineProperty.MICROPHONE, false);
+            if (mMicrophone != null)
+                mMicrophone.setChecked(false);
+        }
 
         //XXX: make sure that bios files are installed in case we ran out of space in the last run
         FileInstaller.installFiles(LimboActivity.this, false);
@@ -1589,11 +1708,9 @@ public class LimboActivity extends AppCompatActivity
         mCPUNum = findViewById(R.id.cpunumval);
         mUI = findViewById(R.id.uival);
         mRamSize = findViewById(R.id.rammemval);
-        mEnableKVM = findViewById(R.id.enablekvmval);
         mEnableMTTCG = findViewById(R.id.enablemttcgval);
         mDisableACPI = findViewById(R.id.acpival);
         mDisableHPET = findViewById(R.id.hpetval);
-        mDisableTSC = findViewById(R.id.tscval);
 
         //disks
         mHDA = findViewById(R.id.hdaimgval);
@@ -1612,9 +1729,11 @@ public class LimboActivity extends AppCompatActivity
 
         //Removable storage
         mCD = findViewById(R.id.cdromimgval);
+        mCD2 = findViewById(R.id.cdrom2imgval);
         mFDA = findViewById(R.id.floppyimgval);
         mFDB = findViewById(R.id.floppybimgval);
         mCDOptions = findViewById(R.id.cdromoptions);
+        mCD2Options = findViewById(R.id.cdrom2options);
         if (!Config.enableEmulatedFloppy) {
             LinearLayout mFDALayout = findViewById(R.id.floppyimgl);
             mFDALayout.setVisibility(View.GONE);
@@ -1627,21 +1746,26 @@ public class LimboActivity extends AppCompatActivity
             mSDCardLayout.setVisibility(View.GONE);
         }
         mCDenable = findViewById(R.id.cdromimgcheck);
+        mCD2enable = findViewById(R.id.cdrom2imgcheck);
         mFDAenable = findViewById(R.id.floppyimgcheck);
         mFDBenable = findViewById(R.id.floppybimgcheck);
         mSDenable = findViewById(R.id.sdcardimgcheck);
 
         //boot
         mBootDevices = findViewById(R.id.bootfromval);
+        mBios = findViewById(R.id.biosval);
         mKernel = findViewById(R.id.kernelval);
         mInitrd = findViewById(R.id.initrdval);
         mAppend = findViewById(R.id.appendval);
 
         //display
         mVGAConfig = findViewById(R.id.vgacfgval);
+        mVgaMem = findViewById(R.id.vgamemval);
+        mVgaMemRow = findViewById(R.id.vgameml);
 
         //sound
         mSoundCard = findViewById(R.id.soundcfgval);
+        mMicrophone = findViewById(R.id.miccfgcheck);
 
         //network
         mNetConfig = findViewById(R.id.netcfgval);
@@ -1651,6 +1775,7 @@ public class LimboActivity extends AppCompatActivity
         mHOSTFWD = findViewById(R.id.hostfwdval);
 
         // advanced
+        mUsbController = findViewById(R.id.usbctrlval);
         mExtraParams = findViewById(R.id.extraparamsval);
 
         disableFeatures();
@@ -1665,19 +1790,15 @@ public class LimboActivity extends AppCompatActivity
             mAudioSectionLayout.setVisibility(View.GONE);
         }
 
-        LinearLayout mDisableTSCLayout = findViewById(R.id.tscl);
         LinearLayout mDisableACPILayout = findViewById(R.id.acpil);
         LinearLayout mDisableHPETLayout = findViewById(R.id.hpetl);
-        LinearLayout mEnableKVMLayout = findViewById(R.id.kvml);
 
         if (LimboApplication.arch != Config.Arch.x86 && LimboApplication.arch != Config.Arch.x86_64) {
-            mDisableTSCLayout.setVisibility(View.GONE);
             mDisableACPILayout.setVisibility(View.GONE);
             mDisableHPETLayout.setVisibility(View.GONE);
-        }
-        if (LimboApplication.arch != Config.Arch.x86 && LimboApplication.arch != Config.Arch.x86_64
-                && LimboApplication.arch != Config.Arch.arm && LimboApplication.arch != Config.Arch.arm64) {
-            mEnableKVMLayout.setVisibility(View.GONE);
+            LinearLayout mBiosLayout = findViewById(R.id.biosl);
+            if (mBiosLayout != null)
+                mBiosLayout.setVisibility(View.GONE);
         }
     }
 
@@ -1859,20 +1980,16 @@ public class LimboActivity extends AppCompatActivity
         if (clear || getMachine() == null || mMachine.getSelectedItemPosition() < 2)
             mCPUSectionSummary.setText("");
         else {
-            String text = "Machine Type: " + getMachine().getMachineType()
-                    + ", CPU: " + getMachine().getCpu()
-                    + ", " + getMachine().getCpuNum() + " CPU" + ((getMachine().getCpuNum() > 1) ? "s" : "")
+            String text = getString(R.string.label_machine_type) + getMachine().getMachineType()
+                    + ", " + getString(R.string.label_cpu_model) + getMachine().getCpu()
+                    + ", " + getMachine().getCpuNum() + getString(R.string.cpu_cores_suffix)
                     + ", " + getMachine().getMemory() + " MB";
             if (mEnableMTTCG.isChecked())
-                text = appendOption("Enable MTTCG", text);
-            if (mEnableKVM.isChecked())
-                text = appendOption("Enable KVM", text);
+                text = appendOption(getString(R.string.enableMTTCG), text);
             if (mDisableACPI.isChecked())
-                text = appendOption("Disable ACPI", text);
+                text = appendOption(getString(R.string.disable_acpi), text);
             if (mDisableHPET.isChecked())
-                text = appendOption("Disable HPET", text);
-            if (mDisableTSC.isChecked())
-                text = appendOption("Disable TSC", text);
+                text = appendOption(getString(R.string.disable_hpet), text);
             mCPUSectionSummary.setText(text);
         }
     }
@@ -1892,7 +2009,7 @@ public class LimboActivity extends AppCompatActivity
                         getString(R.string.SharedFolder), false);
 
             if (text == null || text.equals("'"))
-                text = "None";
+                text = getString(R.string.none);
             mStorageSectionSummary.setText(text);
         }
     }
@@ -1904,13 +2021,14 @@ public class LimboActivity extends AppCompatActivity
             String text = null;
 
             text = appendDriveFilename(getMachine().getCdImagePath(), text, "CDROM", true);
+            text = appendDriveFilename(getMachine().getCd2ImagePath(), text, "CDROM 2", true);
             text = appendDriveFilename(getMachine().getFdaImagePath(), text, "FDA", true);
             text = appendDriveFilename(getMachine().getFdbImagePath(), text, "FDB", true);
             text = appendDriveFilename(getMachine().getSdImagePath(), text, "SD", true);
 
 
             if (text == null || text.equals(""))
-                text = "None";
+                text = getString(R.string.none);
 
             mRemovableStorageSectionSummary.setText(text);
         }
@@ -1920,7 +2038,7 @@ public class LimboActivity extends AppCompatActivity
         if (clear || getMachine() == null || mMachine.getSelectedItemPosition() < 2)
             mBootSectionSummary.setText("");
         else {
-            String text = "Boot from: " + getMachine().getBootDevice();
+            String text = getString(R.string.label_boot_summary) + getMachine().getBootDevice();
             text = appendDriveFilename(getMachine().getKernel(), text, "kernel", false);
             text = appendDriveFilename(getMachine().getInitRd(), text, "initrd", false);
             text = appendDriveFilename(getMachine().getAppend(), text, "append", false);
@@ -1933,7 +2051,7 @@ public class LimboActivity extends AppCompatActivity
         String file = null;
         if (driveFile != null) {
             if ((driveFile.equals("") || driveFile.equals("None")) && allowEmptyDrive) {
-                file = drive + ": Empty";
+                file = drive + ": " + getString(R.string.empty_label);
             } else if (!driveFile.equals("") && !driveFile.equals("None"))
                 file = drive + ": " + FileUtils.getFilenameFromPath(driveFile);
         }
@@ -1948,7 +2066,11 @@ public class LimboActivity extends AppCompatActivity
         if (clear || getMachine() == null || mMachine.getSelectedItemPosition() < 2)
             mGraphicsSectionSummary.setText("");
         else {
-            String text = "Video Card: " + getMachine().getVga();
+            String text = getString(R.string.label_video_card)
+                    + ArchDefinitions.vgaDisplayName(getMachine().getVga());
+            int vgaMemory = getMachine().getVgaMemory();
+            if (vgaMemory > 0)
+                text += " (" + vgaMemory + " MB)";
             mGraphicsSectionSummary.setText(text);
         }
     }
@@ -1959,7 +2081,7 @@ public class LimboActivity extends AppCompatActivity
             mAudioSectionSummary.setText("");
         else {
             String soundCard = getMachine().getSoundCard();
-            String text = getString(R.string.AudioCard) + ": " + (soundCard != null ? soundCard : "None");
+            String text = getString(R.string.AudioCard) + ": " + (soundCard != null ? soundCard : getString(R.string.none));
             mAudioSectionSummary.setText(text);
         }
     }
@@ -1970,10 +2092,10 @@ public class LimboActivity extends AppCompatActivity
             mNetworkSectionSummary.setText("");
         else {
             String netCfg = getMachine().getNetwork();
-            String text = getString(R.string.Network) + ": " + (netCfg != null ? netCfg : "None");
+            String text = getString(R.string.Network) + ": " + (netCfg != null ? netCfg : getString(R.string.none));
             if (netCfg != null && !netCfg.equals("None")) {
                 String nicCard = getMachine().getNetworkCard();
-                text += ", " + getString(R.string.NicCard) + ": " + (nicCard != null ? nicCard : "None");
+                text += ", " + getString(R.string.NicCard) + ": " + (nicCard != null ? nicCard : getString(R.string.none));
                 text += ", " + getString(R.string.DNSServer) + ": " + mDNS.getText();
                 String hostFWD = getMachine().getHostFwd();
                 if (hostFWD != null && !hostFWD.equals(""))
@@ -1988,9 +2110,17 @@ public class LimboActivity extends AppCompatActivity
             mAdvancedSectionSummary.setText("");
         else {
             String text = "";
+            String usb = getMachine().getUsbController();
+            if (usb != null) {
+                text = getString(R.string.usb_controller) + ": "
+                        + (usb.equals("none") ? "Default" : usb);
+            }
             if (getMachine().getExtraParams() != null
-                    && !getMachine().getExtraParams().equals(""))
-                text = getString(R.string.ExtraParams) + ": " + getMachine().getExtraParams();
+                    && !getMachine().getExtraParams().equals("")) {
+                if (!text.isEmpty())
+                    text += ", ";
+                text += getString(R.string.ExtraParams) + ": " + getMachine().getExtraParams();
+            }
             mAdvancedSectionSummary.setText(text);
         }
     }
@@ -2043,16 +2173,15 @@ public class LimboActivity extends AppCompatActivity
         mFDAenable.setChecked(getMachine().getFdaImagePath() != null);
         mFDBenable.setChecked(getMachine().getFdbImagePath() != null);
         mCDenable.setChecked(getMachine().getCdImagePath() != null);
+        mCD2enable.setChecked(getMachine().getCd2ImagePath() != null);
         mSDenable.setChecked(getMachine().getSdImagePath() != null);
 
         changeStatus(MachineController.getInstance().getCurrStatus());
-        if (getMachine().getPaused() == 1) {
-            enableNonRemovableDeviceOptions(false);
-            enableRemovableDeviceOptions(false);
-        } else {
-            enableNonRemovableDeviceOptions(true);
-            enableRemovableDeviceOptions(true);
-        }
+        // A saved state keeps hardware settings locked but leaves removable
+        // media editable. The old PAUSED flag is no longer written, so it must
+        // not decide this any more.
+        enableNonRemovableDeviceOptions(true);
+        enableRemovableDeviceOptions(true);
         setUserPressed(true);
         machineLoaded = false;
         mMachine.setEnabled(!MachineController.getInstance().isRunning());
@@ -2083,6 +2212,7 @@ public class LimboActivity extends AppCompatActivity
 
         // CDROM
         seMachineDriveValue(FileType.CDROM, getMachine().getCdImagePath());
+        seMachineDriveValue(FileType.CDROM2, getMachine().getCd2ImagePath());
 
         // Floppy
         seMachineDriveValue(FileType.FDA, getMachine().getFdaImagePath());
@@ -2102,19 +2232,23 @@ public class LimboActivity extends AppCompatActivity
 
         // Advance
         SpinnerAdapter.setDiskAdapterValue(mBootDevices, getMachine().getBootDevice());
+        SpinnerAdapter.setDiskAdapterValue(mBios, getMachine().getBios());
         SpinnerAdapter.setDiskAdapterValue(mNetConfig, getMachine().getNetwork());
-        SpinnerAdapter.setDiskAdapterValue(mVGAConfig, getMachine().getVga());
+        SpinnerAdapter.setDiskAdapterValue(mVGAConfig,
+                ArchDefinitions.vgaDisplayName(fixVGAValue(getMachine().getVga())));
+        setupVgaMemory(fixVGAValue(getMachine().getVga()), getMachine().getVgaMemory());
         SpinnerAdapter.setDiskAdapterValue(mSoundCard, getMachine().getSoundCard());
+        mMicrophone.setChecked(getMachine().getMicrophone());
         SpinnerAdapter.setDiskAdapterValue(mUI, getMachine().getEnableVNC() == 1 ? "VNC" : "SDL");
         SpinnerAdapter.setDiskAdapterValue(mMouse, fixMouseValue(getMachine().getMouse()));
         SpinnerAdapter.setDiskAdapterValue(mKeyboard, getMachine().getKeyboard());
+        String usbController = getMachine().getUsbController();
+        SpinnerAdapter.setDiskAdapterValue(mUsbController,
+                (usbController == null || usbController.equals("none")) ? "Default" : usbController);
 
         // motherboard settings
         mDisableACPI.setChecked(getMachine().getDisableAcpi() == 1);
         mDisableHPET.setChecked(getMachine().getDisableHPET() == 1);
-        if (LimboApplication.arch == Config.Arch.x86 || LimboApplication.arch == Config.Arch.x86_64)
-            mDisableTSC.setChecked(getMachine().getDisableTSC() == 1);
-        mEnableKVM.setChecked(getMachine().getEnableKVM() == 1);
         mEnableMTTCG.setChecked(getMachine().getEnableMTTCG() == 1);
 
         enableNonRemovableDeviceOptions(true);
@@ -2126,6 +2260,18 @@ public class LimboActivity extends AppCompatActivity
             mSoundCard.setEnabled(false);
 
         mMachine.setEnabled(false);
+    }
+
+    /**
+     * QEMU 11 splits the old single "ati-vga" entry into its two chipsets via the
+     * "model" property. Machines saved before that still carry the bare value, so
+     * map it back onto the default model (Rage 128 Pro) to keep the selection.
+     */
+    private String fixVGAValue(String vga) {
+        if (vga != null && vga.equals("ati-vga")) {
+            return ArchDefinitions.ATI_VGA_DEFAULT;
+        }
+        return vga;
     }
 
     private String fixMouseValue(String mouse) {
@@ -2187,7 +2333,7 @@ public class LimboActivity extends AppCompatActivity
 
         final AlertDialog alertDialog;
         alertDialog = new AlertDialog.Builder(activity).create();
-        alertDialog.setTitle(getString(R.string.ImageName));
+        alertDialog.setTitle(getString(R.string.newImage));
 
         LinearLayout mLayout = new LinearLayout(this);
         mLayout.setPadding(20, 20, 20, 20);
@@ -2197,25 +2343,76 @@ public class LimboActivity extends AppCompatActivity
         imageNameView.setEnabled(true);
         imageNameView.setVisibility(View.VISIBLE);
         imageNameView.setSingleLine();
+        imageNameView.setHint(R.string.imageNameHint);
         LinearLayout.LayoutParams imageNameViewParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         mLayout.addView(imageNameView, imageNameViewParams);
 
-        final Spinner size = new Spinner(this);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        /* Size is free-form now: the image is produced by the bundled qemu-img
+         * binary, so any size and format works instead of the five pre-made
+         * qcow2 templates Limbo used to copy. */
+        LinearLayout sizeRow = new LinearLayout(this);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        String[] arraySpinner = new String[5];
-        arraySpinner[0] = "1GB (Growable)";
-        arraySpinner[1] = "2GB (Growable)";
-        arraySpinner[2] = "4GB (Growable)";
-        arraySpinner[3] = "10 GB (Growable)";
-        arraySpinner[4] = "20 GB (Growable)";
+        final EditText sizeView = new EditText(activity);
+        sizeView.setSingleLine();
+        sizeView.setHint(R.string.imageSizeHint);
+        sizeView.setInputType(InputType.TYPE_CLASS_NUMBER);
+        sizeView.setText("10");
+        LinearLayout.LayoutParams sizeViewParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        sizeRow.addView(sizeView, sizeViewParams);
 
-        ArrayAdapter<?> sizeAdapter = new ArrayAdapter<Object>(this, R.layout.custom_spinner_item, arraySpinner);
-        sizeAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
-        size.setAdapter(sizeAdapter);
-        mLayout.addView(size, spinnerParams);
+        final Spinner unit = new Spinner(this);
+        String[] units = {getString(R.string.unitGB), getString(R.string.unitMB)};
+        ArrayAdapter<String> unitAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, units);
+        unitAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+        unit.setAdapter(unitAdapter);
+        sizeRow.addView(unit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        mLayout.addView(sizeRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final Spinner format = new Spinner(this);
+        /* Everything qemu-img knows how to create is compiled into the bundled
+         * binary, so the list is only about what is useful on a phone. */
+        final String[] formatIds = {"qcow2", "qcow", "vmdk", "vdi", "vpc", "vhdx", "qed", "parallels", "raw"};
+        final String[] formatExts = {".qcow2", ".qcow", ".vmdk", ".vdi", ".vhd", ".vhdx", ".qed", ".hds", ".img"};
+        String[] formatLabels = {
+                "qcow2 (QEMU)",
+                "qcow (QEMU, legacy)",
+                "vmdk (VMware)",
+                "vdi (VirtualBox)",
+                "vpc / VHD (Hyper-V)",
+                "vhdx (Hyper-V gen2)",
+                "qed (QEMU, legacy)",
+                "parallels (Parallels)",
+                "raw"
+        };
+        ArrayAdapter<String> formatAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, formatLabels);
+        formatAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+        format.setAdapter(formatAdapter);
+        mLayout.addView(format, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final CheckBox prealloc = new CheckBox(this);
+        prealloc.setText(R.string.preallocateMetadata);
+        prealloc.setChecked(true);
+        mLayout.addView(prealloc, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        format.setOnItemSelectedListener(new OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                prealloc.setEnabled("qcow2".equals(formatIds[position])
+                        || "qcow".equals(formatIds[position]));
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
 
         alertDialog.setView(mLayout);
 
@@ -2234,34 +2431,84 @@ public class LimboActivity extends AppCompatActivity
                     return;
                 }
 
-                int sizeSel = size.getSelectedItemPosition();
-                String templateImage = "hd1g.qcow2";
-                if (sizeSel == 0) {
-                    templateImage = "hd1g.qcow2";
-                } else if (sizeSel == 1) {
-                    templateImage = "hd2g.qcow2";
-                } else if (sizeSel == 2) {
-                    templateImage = "hd4g.qcow2";
-                } else if (sizeSel == 3) {
-                    templateImage = "hd10g.qcow2";
-                } else if (sizeSel == 4) {
-                    templateImage = "hd20g.qcow2";
-                }
-
-                String image = imageNameView.getText().toString();
-                if (image.trim().equals(""))
+                String image = imageNameView.getText().toString().trim();
+                if (image.equals("")) {
                     ToastUtils.toastShort(activity, getString(R.string.ImageFilenameCannotBeEmpty));
-                else {
-                    if (!image.endsWith(".qcow2")) {
-                        image += ".qcow2";
-                    }
-                    String filePath = FileUtils.createImgFromTemplate(LimboActivity.this, templateImage, image, fileType);
-                    if (filePath!=null) {
-                        updateDrive(fileType, filePath);
-                        alertDialog.dismiss();
-                    }
-
+                    return;
                 }
+
+                long amount;
+                try {
+                    amount = Long.parseLong(sizeView.getText().toString().trim());
+                } catch (NumberFormatException e) {
+                    ToastUtils.toastShort(activity, getString(R.string.imageSizeInvalid));
+                    return;
+                }
+
+                boolean megabytes = unit.getSelectedItemPosition() == 1;
+                long sizeBytes = megabytes ? amount * 1024L * 1024L
+                        : amount * 1024L * 1024L * 1024L;
+                if (sizeBytes < 1024L * 1024L
+                        || sizeBytes > 2L * 1024L * 1024L * 1024L * 1024L) {
+                    ToastUtils.toastShort(activity, getString(R.string.imageSizeTooLarge));
+                    return;
+                }
+
+                String imagesDir = LimboSettingsManager.getImagesDir(LimboActivity.this);
+                String imagesDirPath = imagesDir;
+                if (imagesDir != null && imagesDir.startsWith("content://")) {
+                    /* QEMU writes the image through the block layer, so it needs
+                     * a real path, not a SAF document URI. */
+                    imagesDirPath = FileUtils.getFullPathFromDocumentFilePath(imagesDir);
+                }
+                if (imagesDirPath == null || !imagesDirPath.startsWith("/")) {
+                    ToastUtils.toastShort(activity, getString(R.string.imageDirNotLocal));
+                    return;
+                }
+
+                int fmtSel = format.getSelectedItemPosition();
+                String fmt = formatIds[fmtSel];
+                if (!image.toLowerCase().endsWith(formatExts[fmtSel])) {
+                    image += formatExts[fmtSel];
+                }
+
+                final String imagePath = imagesDirPath + "/" + image;
+                if (new File(imagePath).exists()) {
+                    ToastUtils.toastShort(activity, getString(R.string.imageExists));
+                    return;
+                }
+
+                final String imageFormat = fmt;
+                final long imageSize = sizeBytes;
+                final String imageOptions = ("qcow2".equals(fmt) || "qcow".equals(fmt))
+                        && prealloc.isChecked() ? "preallocation=metadata" : "";
+
+                ToastUtils.toastShort(activity, getString(R.string.creatingImage));
+                /* Creating a large image can take a while; keep the user from
+                 * queueing a second one while the first is still running. */
+                positiveButton.setEnabled(false);
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String error = VMExecutor.createDiskImage(
+                                imagePath, imageFormat, imageSize, imageOptions);
+                        activity.runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                positiveButton.setEnabled(true);
+                                if (error == null) {
+                                    ToastUtils.toastShort(activity,
+                                            getString(R.string.ImageCreated) + ": " + imagePath);
+                                    updateDrive(fileType, imagePath);
+                                    alertDialog.dismiss();
+                                } else {
+                                    ToastUtils.toastLong(activity,
+                                            getString(R.string.imageCreateFailed, error));
+                                }
+                            }
+                        });
+                    }
+                }).start();
             }
         });
 
@@ -2388,7 +2635,7 @@ public class LimboActivity extends AppCompatActivity
                     SpinnerAdapter.addItem(spinner, diskValue);
                 }
             }
-            notifyAction(MachineAction.INSERT_FAV, new Object[]{diskValue, fileType});
+            notifyAction(MachineAction.INSERT_FAV, new Object[]{fileType, diskValue});
             seMachineDriveValue(fileType, diskValue);
         }
         int res = spinner.getSelectedItemPosition();
@@ -2422,6 +2669,10 @@ public class LimboActivity extends AppCompatActivity
     @Override
     public void onDestroy() {
         savePendingEditText();
+        // LIMBO: setupListeners() registers this Activity as OnEventListener as
+        // well; leaving it in MachineController's static HashSet kept the whole
+        // Activity (1.1 MB) alive forever.
+        MachineController.getInstance().removeOnEventListener(this);
         MachineController.getInstance().removeOnStatusChangeListener(this);
         getMachine().deleteObserver(LimboActivity.this);
         setViewListener(null);
@@ -2467,6 +2718,14 @@ public class LimboActivity extends AppCompatActivity
         mBootDevices.invalidate();
     }
 
+    private void populateBios() {
+        String[] arraySpinner = ArchDefinitions.getBiosValues();
+        ArrayAdapter<String> biosAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, arraySpinner);
+        biosAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+        mBios.setAdapter(biosAdapter);
+        mBios.invalidate();
+    }
+
     private void populateNet() {
         String[] arraySpinner = {"None", "User", "TAP"};
         ArrayAdapter<String> netAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, arraySpinner);
@@ -2476,11 +2735,78 @@ public class LimboActivity extends AppCompatActivity
     }
 
     private void populateVGA() {
-        ArrayList<String> arrList = ArchDefinitions.getVGAValues(this);
+        ArrayList<String> arrList = ArchDefinitions.getVGADisplayValues(this);
         ArrayAdapter<String> vgaAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, arrList);
         vgaAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
         mVGAConfig.setAdapter(vgaAdapter);
         mVGAConfig.invalidate();
+    }
+
+    /**
+     * Rebuilds the VRAM row for the selected adapter.
+     *
+     * <p>Adapters with a fixed amount of memory (virtio-vga hard-codes 8 MB,
+     * virtio-gpu-pci has none at all) hide the row entirely instead of showing
+     * a list that QEMU would reject.
+     *
+     * @param selectedMb value stored on the machine; 0 means "QEMU default"
+     */
+    private void setupVgaMemory(String vga, int selectedMb) {
+        if (mVgaMem == null || mVgaMemRow == null)
+            return;
+
+        VgaMemory.Support support = VgaMemory.of(vga);
+        if (support == null) {
+            mVgaMem.setOnItemSelectedListener(null);
+            mVgaMemRow.setVisibility(View.GONE);
+            return;
+        }
+        mVgaMemRow.setVisibility(View.VISIBLE);
+
+        final int[] values = support.values;
+        String[] items = new String[values.length];
+        for (int i = 0; i < values.length; i++)
+            items[i] = String.valueOf(values[i]);
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                R.layout.custom_spinner_item, items);
+        adapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+
+        int target = selectedMb;
+        if (target <= 0 || !support.accepts(target))
+            target = VgaMemory.defaultMb(vga);
+        int index = 0;
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == target) {
+                index = i;
+                break;
+            }
+        }
+
+        /* setAdapter/setSelection fire onItemSelected, so detach the listener
+         * while rebuilding. Otherwise merely opening the settings screen would
+         * turn the "QEMU default" state into an explicit value in the database. */
+        mVgaMem.setOnItemSelectedListener(null);
+        mVgaMem.setAdapter(adapter);
+        mVgaMem.setSelection(index);
+        mVgaMem.setOnItemSelectedListener(new OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
+                if (getMachine() == null || mVgaMem.getAdapter() == null)
+                    return;
+                Object item = mVgaMem.getAdapter().getItem(position);
+                if (item == null)
+                    return;
+                try {
+                    notifyFieldChange(MachineProperty.VGA_MEMORY,
+                            Integer.parseInt(item.toString()));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+
+            public void onNothingSelected(AdapterView<?> parentView) {
+            }
+        });
+        mVgaMem.invalidate();
     }
 
     private void populateKeyboardLayout() {
@@ -2499,6 +2825,24 @@ public class LimboActivity extends AppCompatActivity
         mouseAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
         mMouse.setAdapter(mouseAdapter);
         mMouse.invalidate();
+    }
+
+    private void populateUsbControllers() {
+        if (mUsbController == null)
+            return;
+        String[] controllers = {
+                "Default",
+                "piix3-usb-uhci",
+                "piix4-usb-uhci",
+                "pci-ohci",
+                "usb-ehci",
+                "qemu-xhci",
+                "nec-usb-xhci"
+        };
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, controllers);
+        adapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+        mUsbController.setAdapter(adapter);
+        mUsbController.invalidate();
     }
 
     private void populateSoundcardConfig() {
@@ -2646,7 +2990,21 @@ public class LimboActivity extends AppCompatActivity
         for (int i = 0; i < 2; i++) {
             menu.getItem(i).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
         }
+        tintMenuIcons(menu);
         return true;
+    }
+
+    /** The Adwaita glyphs are dark grey; the action bar is the dark primary colour. */
+    static void tintMenuIcons(Menu menu) {
+        for (int i = 0; i < menu.size(); i++) {
+            MenuItem item = menu.getItem(i);
+            Drawable icon = item.getIcon();
+            if (icon != null) {
+                icon = icon.mutate();
+                icon.setTint(Color.WHITE);
+                item.setIcon(icon);
+            }
+        }
     }
 
     @Override
@@ -2781,16 +3139,9 @@ public class LimboActivity extends AppCompatActivity
 
     @Override
     public void onMachineStatusChanged(Machine machine, MachineStatus status, Object o) {
-        switch (status) {
-            case SaveFailed:
-                LimboActivityCommon.promptPausedErrorVM(this, (String) o, viewListener);
-                break;
-            case SaveCompleted:
-                LimboActivityCommon.promptPausedVM(this, viewListener);
-                break;
-            default:
-                changeStatus(status);
-        }
+        // The old SaveFailed/SaveCompleted notifications came from the retired
+        // fd: save chain and are no longer emitted; just reflect the status.
+        changeStatus(status);
     }
 
     @Override

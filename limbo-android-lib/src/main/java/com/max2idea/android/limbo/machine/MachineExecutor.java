@@ -47,15 +47,11 @@ public abstract class MachineExecutor {
 
     public abstract int getSdlRefreshRate(boolean idle);
 
-    public abstract void setSdlRefreshRate(int refreshMs, boolean idle);
+    public abstract void setSdlRefreshRate(int refreshRateHz, boolean idle);
 
     public abstract void sendMouseEvent(int button, int action, int relative, float x, float y);
 
-    public abstract String saveVM();
-
     public abstract void continueVM();
-
-    public abstract MachineController.MachineStatus getSaveVMStatus();
 
     public abstract void enableAaudio(int value);
 

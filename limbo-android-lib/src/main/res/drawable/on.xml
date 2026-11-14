@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from Adwaita symbolic (GNOME), CC-BY-SA 3.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <group android:scaleX="0.42" android:scaleY="0.42" android:pivotX="8" android:pivotY="8">
+        <path
+            android:pathData="m15 8c0 3.86719-3.13281 7-7 7s-7-3.13281-7-7 3.13281-7 7-7 7 3.13281 7 7"
+            android:fillColor="#33d17a" />
+    </group>
+</vector>

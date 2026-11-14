@@ -26,16 +26,23 @@ public class MachineFilePaths {
         if (fileType == null || filePath == null || filePath.equals(""))
             return;
         if (!isRecentFilePathStored(fileType, filePath)) {
-            FavOpenHelper.getInstance().insertFav(fileType.name().toLowerCase(), filePath);
+            FavOpenHelper.getInstance().insertFav(key(fileType), filePath);
         }
     }
 
     public static boolean isRecentFilePathStored(Machine.FileType type, String filePath) {
-        return FavOpenHelper.getInstance().getFavSeq(type.toString().toLowerCase(), filePath) >= 0;
+        return FavOpenHelper.getInstance().getFavSeq(key(type), filePath) >= 0;
     }
     synchronized
     public static  ArrayList<String> getRecentFilePaths(Machine.FileType fileType) {
-        return FavOpenHelper.getInstance().getFav(fileType.toString().toLowerCase());
+        return FavOpenHelper.getInstance().getFav(key(fileType));
+    }
+
+    /** Both optical drives share one list of recently used ISO images. */
+    private static String key(Machine.FileType fileType) {
+        if (fileType == Machine.FileType.CDROM2)
+            return "cdrom";
+        return fileType.toString().toLowerCase();
     }
 
 }

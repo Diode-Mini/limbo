@@ -71,6 +71,101 @@ public class ArchDefinitions {
         return networkCards;
     }
 
+    /**
+     * VGA models that QEMU 11 exposes as a device (-device <model>) instead of
+     * through the legacy -vga option. Kept in sync with the x86 VGA list below.
+     */
+    private static final String[] VGA_DEVICE_MODELS = {
+            "ati-vga", "nvidia-quadro2", "virtio-gpu-pci", "virtio-vga",
+            "bochs-display", "secondary-vga", "ramfb"
+    };
+
+    /**
+     * Readable names for the adapter values that are unreadable as-is.
+     *
+     * <p>Only the entries whose raw form says nothing about the hardware are
+     * translated: "ati-vga,model=rage128p" and "ati-vga,model=rv100" were the
+     * two that made the list look like a command line. Everything else keeps
+     * exactly the text it had before (std, cirrus, vmware, virtio ...), and the
+     * stored value is always the raw QEMU string.</p>
+     */
+    private static final String[][] VGA_DISPLAY_NAMES = {
+            {"ati-vga,model=rage128p", "ATI Rage128 Pro"},
+            {"ati-vga,model=rv100", "ATI Radeon RV100 (3D)"},
+            {"nvidia-quadro2", "NVIDIA Quadro2 Pro"},
+    };
+
+    /** @return what the settings list should show for a stored adapter value. */
+    public static String vgaDisplayName(String value) {
+        if (value == null)
+            return "";
+        for (String[] entry : VGA_DISPLAY_NAMES) {
+            if (entry[0].equals(value))
+                return entry[1];
+        }
+        return value;
+    }
+
+    /** @return the adapter value QEMU expects for a name shown in the list. */
+    public static String vgaValueOfDisplay(String display) {
+        if (display == null)
+            return null;
+        for (String[] entry : VGA_DISPLAY_NAMES) {
+            if (entry[1].equals(display))
+                return entry[0];
+        }
+        // Already a raw value, e.g. data saved by an older build.
+        return display;
+    }
+
+    /** Adapter list for the settings spinner, in the same order as getVGAValues. */
+    public static ArrayList<String> getVGADisplayValues(Context context) {
+        ArrayList<String> displayValues = new ArrayList<>();
+        for (String value : getVGAValues(context))
+            displayValues.add(vgaDisplayName(value));
+        return displayValues;
+    }
+
+    /** ati-vga defaults to the Rage 128 Pro when no model is given. */
+    public static final String ATI_VGA_DEFAULT = "ati-vga,model=rage128p";
+
+    // ---- x86 firmware (BIOS) ----
+    // These strings are stored in the machine database as-is; VMExecutor maps
+    // them to the actual -bios parameter.
+    /**
+     * No -bios at all: only -L points QEMU at the roms directory and QEMU
+     * itself picks the firmware that matches the machine type.
+     */
+    public static final String BIOS_AUTO = "Auto";
+    public static final String BIOS_SEABIOS_X86 = "SeaBIOS (x86)";
+    public static final String BIOS_SEABIOS_X64 = "SeaBIOS (x64)";
+    public static final String BIOS_OVMF_X64 = "OVMF EFI (x64)";
+
+    /** OVMF is shipped as two images: code (read-only) and a vars template. */
+    public static final String BIOS_OVMF_CODE_FILE = "ovmf-code.fd";
+    public static final String BIOS_OVMF_VARS_TEMPLATE = "ovmf-vars.fd";
+    /** Writable copy of the vars template, created on first UEFI boot. */
+    public static final String BIOS_OVMF_VARS_FILE = "efi-vars.fd";
+    public static final String BIOS_SEABIOS_X86_FILE = "bios.bin";
+    public static final String BIOS_SEABIOS_X64_FILE = "bios-256k.bin";
+
+    public static String[] getBiosValues() {
+        return new String[]{BIOS_AUTO, BIOS_SEABIOS_X86, BIOS_SEABIOS_X64, BIOS_OVMF_X64};
+    }
+
+    public static boolean isVGADeviceModel(String value) {
+        if (value == null)
+            return false;
+        // ati-vga is split by its "model" property, so accept ati-vga,model=...
+        if (value.equals("ati-vga") || value.startsWith("ati-vga,"))
+            return true;
+        for (String model : VGA_DEVICE_MODELS) {
+            if (model.equals(value))
+                return true;
+        }
+        return false;
+    }
+
     public static ArrayList<String> getVGAValues(Context context) {
         ArrayList<String> vgaValues = new ArrayList<>();
         if (LimboApplication.arch == Config.Arch.x86 || LimboApplication.arch == Config.Arch.x86_64
@@ -79,9 +174,27 @@ public class ArchDefinitions {
             vgaValues.add("std");
         }
 
+        // QEMU 11.1.x -vga accepts std|cirrus|vmware|qxl|virtio|none, everything
+        // else has to be instantiated as a device model.
         if (LimboApplication.arch == Config.Arch.x86 || LimboApplication.arch == Config.Arch.x86_64) {
             vgaValues.add("cirrus");
             vgaValues.add("vmware");
+            // No QXL: CONFIG_QXL depends on SPICE and this build has no SPICE
+            // support, so the device is simply not compiled in. Offering it
+            // only produced a "Property 'qxl' not found" style startup error.
+            vgaValues.add("virtio");
+            // QEMU 11.1.3 ati-vga is a single device whose two chipsets are
+            // selected through the "model" property (hw/display/ati.c
+            // ati_model_aliases): rage128p (default) and rv100.
+            vgaValues.add("ati-vga,model=rage128p");
+            vgaValues.add("ati-vga,model=rv100");
+            // NV15 (GeForce2 GTS / Quadro2 Pro), contributed device model.
+            vgaValues.add("nvidia-quadro2");
+            vgaValues.add("virtio-gpu-pci");
+            vgaValues.add("virtio-vga");
+            vgaValues.add("bochs-display");
+            vgaValues.add("secondary-vga");
+            vgaValues.add("ramfb");
         }
 
         //override vga for sun4m (32bit) machines to cg3
