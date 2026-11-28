@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  XML 版的 M3 emphasized-decelerate。framework 自带的 decelerate_interpolator
+  是二次的，收尾不够长；这里用三次贝塞尔才能和 Motion.java 里手写的那条对齐。
+-->
+<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:controlX1="0.05"
+    android:controlY1="0.7"
+    android:controlX2="0.1"
+    android:controlY2="1" />

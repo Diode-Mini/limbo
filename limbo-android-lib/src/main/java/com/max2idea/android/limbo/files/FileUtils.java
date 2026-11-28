@@ -339,6 +339,45 @@ public class FileUtils {
     /** Absolute path: Runtime.exec() does not look at the shell's PATH. */
     private static final String LOGCAT_BIN = "/system/bin/logcat";
 
+    /**
+     * Framework tags that flood the buffer from inside every app process.
+     * They carry nothing about the VM and used to make up two thirds of the
+     * file, pushing the QEMU lines out of sight.
+     */
+    private static final String[] NOISY_TAGS = {
+            "SurfaceControl", "Surface", "SurfaceFlinger", "HWUI", "HwUI",
+            "PhoneWindow", "VRI", "ViewRootImpl", "HwViewRootImpl", "View",
+            "WindowManager", "ActivityTaskManager", "InputMethodManager",
+            "InputEventReceiver", "ImeFocusController", "Choreographer",
+            "HiTouch_PressGestureDetector", "RtgSchedIpcFile", "RtgSchedManager",
+            "RmeSchedManager", "nativeloader", "libprocessgroup", "libEGL",
+            "OpenGLRenderer", "BufferQueueProducer", "BufferQueueConsumer",
+            "HwForceDarkManager", "HwResourcesImpl", "ApplicationLoaders",
+            "chatty", "Zygote",
+    };
+
+    /**
+     * threadtime format is {@code MM-DD HH:MM:SS.mmm PID TID L TAG: msg}.
+     * Warnings and errors are always kept: that is where crashes show up.
+     */
+    private static boolean isNoisyFrameworkLine(String line) {
+        String[] parts = line.split(" ", 7);
+        if (parts.length < 7)
+            return false;
+        String level = parts[4];
+        if ("W".equals(level) || "E".equals(level) || "F".equals(level)
+                || "A".equals(level))
+            return false;
+        String tag = parts[5];
+        if (tag.endsWith(":"))
+            tag = tag.substring(0, tag.length() - 1);
+        for (String noisy : NOISY_TAGS) {
+            if (noisy.equals(tag))
+                return true;
+        }
+        return false;
+    }
+
     public static void startLogging() {
         if (Config.logFilePath == null) {
             Config.logFilePath = LimboApplication.getInstance().getCacheDir()
@@ -353,8 +392,15 @@ public class FileUtils {
                 FileOutputStream os = null;
                 try {
                     File logFile = new File(Config.logFilePath);
-                    if (logFile.exists() && !logFile.delete()) {
-                        Log.w(TAG, "Could not delete previous log file!");
+                    /* Keep the previous session instead of deleting it. When a
+                     * runtime switch dies before LimboActivity gets far enough
+                     * to start a new collector, the old file is the only
+                     * evidence left; deleting it on startup threw that away. */
+                    if (logFile.exists()) {
+                        File prev = new File(logFile.getParentFile(),
+                                Config.destLogFilename + ".prev");
+                        prev.delete();
+                        logFile.renameTo(prev);
                     }
 
                     /* Collect this process only.  QEMU writes through the
@@ -377,6 +423,8 @@ public class FileUtils {
                     long written = 0;
                     String line;
                     while ((line = out.readLine()) != null) {
+                        if (isNoisyFrameworkLine(line))
+                            continue;
                         byte[] bytes = (line + "\n").getBytes("UTF-8");
                         if (written + bytes.length > maxBytes) {
                             os.flush();

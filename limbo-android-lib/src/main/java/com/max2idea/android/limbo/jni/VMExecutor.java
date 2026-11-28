@@ -38,6 +38,7 @@ import com.max2idea.android.limbo.main.Config;
 import com.max2idea.android.limbo.main.LimboApplication;
 import com.max2idea.android.limbo.main.LimboSDLActivity;
 import com.max2idea.android.limbo.main.LimboSettingsManager;
+import com.max2idea.android.limbo.main.QemuVersions;
 import com.max2idea.android.limbo.qmp.QmpClient;
 import com.max2idea.android.limbo.toast.ToastUtils;
 
@@ -222,6 +223,15 @@ public class VMExecutor extends MachineExecutor {
 
     // Translate to QEMU format
     private String getSoundCard() {
+        /*
+         * VNC carries no audio, and the SDL audio backend cannot open a device
+         * outside the SDL activity: SDLAudioManager never receives a context in
+         * VNC mode, so "-audiodev sdl" fails during initialisation and QEMU
+         * drops it with an error. The card setting is kept in the profile, but
+         * nothing is emitted while VNC is selected.
+         */
+        if (getMachine().getEnableVNC() == 1)
+            return null;
         if (Config.enableSDLSound && getMachine().getSoundCard() != null
                 && !getMachine().getSoundCard().toLowerCase().equals("none"))
             return getMachine().getSoundCard();
@@ -229,6 +239,12 @@ public class VMExecutor extends MachineExecutor {
     }
 
     private static String getQemuLibrary() {
+        // The 2.9.1 runtime only contains the x86_64 system emulator; an i386
+        // guest runs on it as well, so both x86 flavours map onto that library.
+        if (QemuVersions.isLegacy()
+                && (LimboApplication.arch == Config.Arch.x86
+                    || LimboApplication.arch == Config.Arch.x86_64))
+            return "libqemu291-system-x86_64.so";
         switch (LimboApplication.arch) {
             case x86:
                 return "libqemu-system-i386.so";
@@ -249,6 +265,15 @@ public class VMExecutor extends MachineExecutor {
             default:
                 throw new IllegalStateException("Unexpected value: " + LimboApplication.arch);
         }
+    }
+
+    /**
+     * True when the 2.9.1 runtime is selected. Its command line differs in a
+     * few places: no -nic, no -audiodev, no file: migration, and the SDL
+     * display has no "gl" property.
+     */
+    private static boolean legacyQemu() {
+        return QemuVersions.isLegacy();
     }
 
     private String[] prepareParams(Context context) throws Exception {
@@ -276,6 +301,10 @@ public class VMExecutor extends MachineExecutor {
      * @param paramsList Existing parameter list to be passed to qemu
      */
     private void addStateOptions(ArrayList<String> paramsList) {
+        // 2.9.1 has no file: migration protocol, so a saved stream cannot be
+        // replayed into it. Saving is disabled for that runtime in the UI.
+        if (legacyQemu())
+            return;
         String machineName = getMachine() == null ? null : getMachine().getName();
         if (!com.max2idea.android.limbo.machine.VmStateManager.isSaved(machineName)) {
             // QEMU deleted the file after a previous successful restore;
@@ -346,6 +375,14 @@ public class VMExecutor extends MachineExecutor {
         if (getMachine().getMouse() != null && !getMachine().getMouse().equals("ps2")) {
             paramsList.add("-device");
             paramsList.add(getMachine().getMouse());
+        }
+
+        // Keyboard controller, same convention as the mouse: "ps2" keeps the
+        // i8042 the machine type already builds, anything else is passed on.
+        String keyboardDevice = getMachine().getKeyboardDevice();
+        if (keyboardDevice != null && !keyboardDevice.isEmpty() && !keyboardDevice.equals("ps2")) {
+            paramsList.add("-device");
+            paramsList.add(keyboardDevice);
         }
     }
 
@@ -429,10 +466,44 @@ public class VMExecutor extends MachineExecutor {
     /** id of the audiodev we create for every VM with a sound card. */
     private static final String AUDIODEV_ID = "limbo-audio";
 
+    /** Maps our sound card model names onto 2.9.1's -soundhw names. */
+    private static String legacySoundHw(String soundCard) {
+        switch (soundCard) {
+            case "AC97":
+                return "ac97";
+            case "ES1370":
+                return "es1370";
+            case "intel-hda":
+                return "hda";
+            case "sb16":
+            case "adlib":
+            case "gus":
+            case "cs4231a":
+            case "isa-pcspk":
+                return soundCard;
+            default:
+                // virtio-sound-* and other post-2.9 models have no equivalent.
+                return null;
+        }
+    }
+
     private void addAudioOptions(ArrayList<String> paramsList) {
         String soundCard = getSoundCard();
         if (soundCard == null || soundCard.equals("") || soundCard.equalsIgnoreCase("None"))
             return;
+
+        if (legacyQemu()) {
+            // 2.9.1 has no -audiodev at all: the backend is picked from
+            // QEMU_AUDIO_DRV and cards are enabled through -soundhw, which uses
+            // its own (lower case) names. Cards newer than 2.9 simply have no
+            // equivalent and are skipped.
+            String hw = legacySoundHw(soundCard);
+            if (hw != null) {
+                paramsList.add("-soundhw");
+                paramsList.add(hw);
+            }
+            return;
+        }
 
         /*
          * QEMU 8.0 removed -soundhw; every sound card is a device model now and
@@ -500,7 +571,8 @@ public class VMExecutor extends MachineExecutor {
         // Only the first -accel option is honoured by QEMU, so emitting it here
         // as well would silently drop "thread=" (or "tb-size=").
 
-        if (LimboApplication.getQemuVersion() == 20901) {
+        // -overcommit only exists from QEMU 2.10 on; 2.9.1 still uses -realtime.
+        if (legacyQemu()) {
             paramsList.add("-realtime");
             paramsList.add("mlock=off");
         } else {
@@ -528,12 +600,15 @@ public class VMExecutor extends MachineExecutor {
         String machineTypeValue = getMachineType();
         if (machineTypeValue != null && !machineTypeValue.equals("Default")) {
             StringBuilder machineOpts = new StringBuilder(machineTypeValue);
-            // QEMU 11 dropped -no-hpet, it is a machine property now
-            if (getMachine().getDisableHPET() != 0)
+            // QEMU 11 dropped -no-hpet, it is a machine property now. 2.9.1 still
+            // has only the switch and rejects the property, so keep them apart.
+            if (!legacyQemu() && getMachine().getDisableHPET() != 0)
                 machineOpts.append(",hpet=off");
             paramsList.add("-M");
             paramsList.add(machineOpts.toString());
         }
+        if (legacyQemu() && getMachine().getDisableHPET() != 0)
+            paramsList.add("-no-hpet");
 
         //FIXME: something is wrong with quoting that doesn't let sparc qemu find the cpu def
         // for now we remove the cpu drop downlist items for sparc
@@ -542,7 +617,9 @@ public class VMExecutor extends MachineExecutor {
             cpu = "'" + getMachine().getCpu() + "'"; // XXX: needed for sparc cpu names
 
         // QEMU 11 removed -no-acpi; ACPI cannot be disabled on x86 anymore, so
-        // the legacy toggle is intentionally ignored (HPET moved to -M).
+        // the toggle is ignored there. 2.9.1 knows the old switch.
+        if (legacyQemu() && getMachine().getDisableACPI() != 0)
+            paramsList.add("-no-acpi");
 
         if (cpu != null && !cpu.equals("Default")) {
             paramsList.add("-cpu");
@@ -561,6 +638,18 @@ public class VMExecutor extends MachineExecutor {
         // so the extra params cannot override it.
         if (Config.isKvmUsable()) {
             paramsList.add("-enable-kvm");
+        } else if (legacyQemu()) {
+            // 2.9.1 understands thread= on -accel but not tb-size: back then the
+            // cache size was still a separate -tb-size option.
+            StringBuilder opt = new StringBuilder("tcg");
+            opt.append(getMachine().getEnableMTTCG() != 0 ? ",thread=multi" : ",thread=single");
+            paramsList.add("-accel");
+            paramsList.add(opt.toString());
+            int tbMiB = parseTbSizeMiB(Config.tbSize);
+            if (tbMiB > 0) {
+                paramsList.add("-tb-size");
+                paramsList.add(tbMiB + "");
+            }
         } else {
             paramsList.add("-accel");
             paramsList.add(buildTcgOption());
@@ -645,8 +734,9 @@ public class VMExecutor extends MachineExecutor {
 
         String network = getNetCfg();
         if ("none".equals(network)) {
-            // Explicitly keep the default (auto created) NIC away
-            paramsList.add("-nic");
+            // Explicitly keep the default (auto created) NIC away. -nic does
+            // not exist before 4.x, where -net none plays the same role.
+            paramsList.add(legacyQemu() ? "-net" : "-nic");
             paramsList.add("none");
             return;
         }
@@ -659,6 +749,17 @@ public class VMExecutor extends MachineExecutor {
             netParams = "tap,id=" + netdevId + ",ifname=tap0,script=no,downscript=no";
         } else {
             netParams = "user,id=" + netdevId;
+            /*
+             * Android has no /etc/resolv.conf, so slirp cannot discover the
+             * host resolver and silently drops every guest DNS query. The
+             * value the user typed in the network settings has to be handed
+             * to QEMU explicitly; without this the field was stored, shown in
+             * the summary and never used.
+             */
+            String dns = LimboSettingsManager.getDNSServer(LimboApplication.getInstance());
+            if (dns != null && !dns.trim().isEmpty()) {
+                netParams += ",dns=" + dns.trim();
+            }
             String hostFwd = getHostFwd();
             if (hostFwd != null) {
                 //hostfwd=[tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport{,hostfwd=...}
@@ -830,7 +931,9 @@ public class VMExecutor extends MachineExecutor {
         // resolution and leaves the picture in a tiny corner on Android.
         if (!vga.equals("nographic")) {
             paramsList.add("-display");
-            paramsList.add("sdl,gl=on");
+            // 2.9.1 predates the "gl" property and renders through the SDL2-2D
+            // backend, which is what its Limbo patch was written against.
+            paramsList.add(legacyQemu() ? "sdl" : "sdl,gl=on");
         }
     }
 
@@ -970,7 +1073,16 @@ public class VMExecutor extends MachineExecutor {
         String filePart = filePath.isEmpty() ? "" : ",file=" + filePath;
         String cachePart = "";
         String cache = LimboSettingsManager.getDiskCache(LimboApplication.getInstance());
-        if (cache != null && !cache.equals("default"))
+        /* A drive with no medium must not carry a cache option. QEMU only takes
+         * its "empty drive" path (blk_new() with no BlockDriverState) when the
+         * option dict left over after -drive parsing is completely empty; any
+         * surviving key makes it call bdrv_open() with neither driver nor
+         * filename. 2.9.1 keeps cache.direct / cache.no-flush in that dict
+         * because its qemu_common_drive_opts only absorbs cache.writeback, so
+         * an empty CD-ROM plus "cache=none|unsafe" dies at startup with
+         * "Must specify either driver or file". Caching is meaningless without
+         * a file anyway. */
+        if (!filePath.isEmpty() && cache != null && !cache.equals("default"))
             cachePart = ",cache=" + cache;
 
         if (MachineInterface.NONE.equals(bus)) {
@@ -1406,7 +1518,7 @@ public class VMExecutor extends MachineExecutor {
         // guest display doesn't fit inside the Android Surface which is pretty much all the time.
         // we could use SurfaceHolder.setFixedSize() to bound the surfaceview but it creates
         // problems with refreshing the surfaceview plus we would still need this fix for trackpad
-        if (mouse != null && mouse.equals("usb-tablet")) {
+        if (isAbsolutePointer(mouse)) {
             int xmin = 0;
             int xmax = width;
             int ymin = 0;
@@ -1420,6 +1532,15 @@ public class VMExecutor extends MachineExecutor {
             }
             nativeMouseBounds(xmin, xmax, ymin, ymax);
         }
+    }
+
+    /**
+     * Devices that report absolute coordinates taken straight from the touch
+     * position. They all need the out-of-bounds guard in updateDisplay();
+     * relative pointers (ps2, usb-mouse, virtio-mouse-pci) do not.
+     */
+    private static boolean isAbsolutePointer(String mouse) {
+        return "usb-tablet".equals(mouse) || "virtio-tablet-pci".equals(mouse);
     }
 
     @Override

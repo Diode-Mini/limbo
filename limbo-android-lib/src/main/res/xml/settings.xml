@@ -68,6 +68,13 @@
             android:title="@string/mouseButtonDelay" />
 
     </PreferenceCategory>
+    <PreferenceCategory android:title="@string/cat_motion">
+        <CheckBoxPreference
+            android:defaultValue="false"
+            android:key="reduceAnimations"
+            android:summary="@string/reduceAnimationsSummary"
+            android:title="@string/reduceAnimations" />
+    </PreferenceCategory>
     <PreferenceCategory android:title="@string/tab_advanced">
         <CheckBoxPreference
             android:defaultValue="false"

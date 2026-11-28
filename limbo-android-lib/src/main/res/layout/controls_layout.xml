@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/controls_layout"
     android:layout_width="fill_parent"
-    android:layout_height="fill_parent"
+    android:layout_height="wrap_content"
     android:layout_gravity="center"
     android:layout_marginBottom="20dp"
     android:focusable="true"
@@ -17,49 +17,69 @@
         android:id="@+id/controlm"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_centerHorizontal="true"
         android:layout_gravity="center"
-        android:layout_weight="1"
         android:focusable="true"
         android:focusableInTouchMode="true"
         android:gravity="center"
         android:orientation="horizontal">
 
+        <!--
+          固定 56dp 方形容器 + 圆形背景，避免 layout_weight 拉伸把圆形拉成椭圆。
+          背景与 tint 显式指定，否则 M3 主题会给 framework ImageButton
+          套上灰色的默认按钮底。
+        -->
         <ImageButton
             android:id="@+id/startvm"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_alignParentBottom="true"
-            android:layout_centerHorizontal="true"
-            android:layout_weight="1"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_vm_button"
             android:focusable="true"
-            android:src="@drawable/play" />
+            android:padding="15dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/play"
+            android:tint="@color/md_on_primary_container" />
 
         <ImageButton
             android:id="@+id/pausevm"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_alignParentBottom="true"
-            android:layout_centerHorizontal="true"
-            android:layout_weight="1"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_vm_button"
             android:contentDescription="@string/save_state"
             android:focusable="true"
-            android:src="@drawable/savestate" />
+            android:padding="15dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/savestate"
+            android:tint="@color/md_on_primary_container" />
 
         <ImageButton
             android:id="@+id/stopvm"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_vm_button"
             android:focusable="true"
-            android:src="@drawable/stop" />
+            android:padding="15dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/stop"
+            android:tint="@color/md_on_primary_container" />
 
         <ImageButton
             android:id="@+id/restartvm"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_vm_button"
             android:focusable="true"
-            android:src="@drawable/reset" />
+            android:padding="15dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/reset"
+            android:tint="@color/md_on_primary_container" />
     </LinearLayout>
 </RelativeLayout>

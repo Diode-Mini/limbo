@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  framework AlertDialog 的窗口背景。
+  系统自带的 dialog_material_background 圆角只有 2dp，且填充色取
+  ?android:attr/colorBackground，跟 M3 的 28dp 差得远。
+  这里直接给一个 M3 规格的圆角矩形，阴影仍由 WindowManager 绘制。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/md_surface_container" />
+    <corners android:radius="28dp" />
+</shape>

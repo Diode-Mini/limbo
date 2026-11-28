@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  列表整体入场节奏：每条比上一条晚 4% 的动画时长（约 10ms），
+  LayoutAnimationController 会在 setAdapter / 换目录时重新铺一遍，
+  正好把“进入另一个文件夹”这件事表达出来。
+-->
+<layoutAnimation xmlns:android="http://schemas.android.com/apk/res/android"
+    android:animation="@anim/row_in"
+    android:animationOrder="normal"
+    android:delay="4%" />

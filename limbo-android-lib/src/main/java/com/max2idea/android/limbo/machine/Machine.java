@@ -32,6 +32,9 @@ public class Machine extends Observable {
 
     private String name;
     private String keyboard = Config.defaultKeyboardLayout;
+    // Keyboard controller the guest sees. "ps2" means no -device at all: the
+    // machine type builds its own i8042, exactly like the mouse option.
+    private String keyboardDevice = "ps2";
     private String mouse = "ps2";
     private int enableVNC;
     private String arch;
@@ -771,7 +774,21 @@ public class Machine extends Observable {
         if (this.keyboard == null || !this.keyboard.equals(keyboard)) {
             this.keyboard = keyboard;
             setChanged();
-            notifyChanged(MachineProperty.MOUSE, mouse);
+            // This used to notify MOUSE, which pushed the layout string into the
+            // mouse column. Announce the property the value really belongs to.
+            notifyChanged(MachineProperty.KEYBOARD, keyboard);
+        }
+    }
+
+    public String getKeyboardDevice() {
+        return keyboardDevice;
+    }
+
+    void setKeyboardDevice(String keyboardDevice) {
+        if (this.keyboardDevice == null || !this.keyboardDevice.equals(keyboardDevice)) {
+            this.keyboardDevice = keyboardDevice;
+            setChanged();
+            notifyChanged(MachineProperty.KEYBOARD_DEVICE, keyboardDevice);
         }
     }
 

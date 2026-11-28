@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  下拉弹窗的入场：窗口动画（windowAnimations），由 WMS 在 Surface 层播放，
+  所以整块弹窗连同它的圆角、阴影一起缩放，不会像逐 View 动画那样露出底板。
+
+  只做 alpha + scale：窗口动画不支持 Z 轴和任意像素位移，pivot 只能用百分比。
+  纵向 0.55→1 是主角，横向只收 6%——下拉是竖向列表，横向再收就成了“飞进来”。
+-->
+<set xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <alpha
+        android:duration="180"
+        android:fromAlpha="0.0"
+        android:interpolator="@android:interpolator/linear_out_slow_in"
+        android:toAlpha="1.0" />
+
+    <scale
+        android:duration="240"
+        android:fromXScale="0.94"
+        android:fromYScale="0.55"
+        android:interpolator="@android:interpolator/fast_out_slow_in"
+        android:pivotX="50%"
+        android:pivotY="0%"
+        android:toXScale="1.0"
+        android:toYScale="1.0" />
+
+</set>

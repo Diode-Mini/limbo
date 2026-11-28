@@ -1,0 +1,8 @@
+sb16
+adlib
+gus
+cs4231a
+ES1370
+AC97
+intel-hda
+isa-pcspk

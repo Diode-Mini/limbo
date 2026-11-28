@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spinner 下拉弹窗底板：圆角 14dp + 1dp outline，和主界面的卡片(16dp)同一套语言。
+  之前没设 popupBackground，弹出来是框架默认的直角方块，在 #111318 背景上
+  边缘是硬的，跟周围圆角卡片完全不是一类东西——这也是“突兀”的一半来源。
+
+  不做 inset：ListPopupWindow 的列表始终铺满窗口，背景缩进去反而会让行高亮
+  溢出圆角范围之外，看起来像画歪了。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/md_surface_container_high" />
+    <corners android:radius="14dp" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/md_outline_variant" />
+</shape>

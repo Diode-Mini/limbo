@@ -41,6 +41,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.limbo.emu.lib.R;
+import com.max2idea.android.limbo.machine.MachineController;
 import com.max2idea.android.limbo.network.NetworkUtils;
 import com.max2idea.android.limbo.toast.ToastUtils;
 
@@ -51,7 +52,7 @@ public class LimboSettingsManager extends PreferenceActivity {
     private static final String TAG = "LimboSettingsManager";
 
     // DNS server
-    static String getDNSServer(Context context) {
+    public static String getDNSServer(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         return prefs.getString("dnsServer", Config.defaultDNSServer);
     }
@@ -233,6 +234,19 @@ public class LimboSettingsManager extends PreferenceActivity {
         return prefs.getBoolean("enableQMP", true);
     }
 
+    /** QEMU runtime the user picked in the main menu: 11.1.1 or 2.9.1. */
+    public static String getQemuVersion(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        return prefs.getString("qemuVersion", Config.QEMU_VERSION_DEFAULT);
+    }
+
+    public static void setQemuVersion(Context context, String version) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        // commit(), not apply(): the caller kills the process right after this to
+        // switch runtimes, and an async write can be lost with it.
+        prefs.edit().putString("qemuVersion", version).commit();
+    }
+
     public static boolean getEnableExternalQMP(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         return prefs.getBoolean("enableExternalQMP", false);
@@ -241,6 +255,24 @@ public class LimboSettingsManager extends PreferenceActivity {
     public static boolean getImmersiveMode(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         return prefs.getBoolean("immersiveMode", false);
+    }
+
+    /**
+     * 关掉全部界面动效。给性能吃紧的设备用：动画本身的开销不大，但每一帧
+     * 都要重新测量、布局、重绘，老旧 GPU 上就是“卡不卡”的差别。
+     *
+     * <p>读一次就固定在 {@code Motion} 的静态字段里，所以改完必须重启进程，
+     * 否则同一个界面里会混着新旧两套行为。</p>
+     */
+    public static boolean getReduceAnimations(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        return prefs.getBoolean("reduceAnimations", false);
+    }
+
+    public static void setReduceAnimations(Context context, boolean value) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        // commit(), not apply(): the caller kills the process right after this.
+        prefs.edit().putBoolean("reduceAnimations", value).commit();
     }
 
     public static int getKeyPressDelay(Context context) {
@@ -300,6 +332,40 @@ public class LimboSettingsManager extends PreferenceActivity {
                 });
 
         setupDiskCacheWarning();
+        setupMotionToggle();
+    }
+
+    /**
+     * 动效开关只在进程启动时读一次，所以一改就得重启——和切换 QEMU 版本
+     * 走同一条路（{@link Relaunch}），而不是在这里想办法让正在跑的那套
+     * 动画原地退场。
+     */
+    private void setupMotionToggle() {
+        final android.preference.Preference pref =
+                getPreferenceManager().findPreference("reduceAnimations");
+        if (pref == null)
+            return;
+        pref.setOnPreferenceChangeListener(
+                new android.preference.Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(android.preference.Preference preference,
+                                                      Object newValue) {
+                        boolean reduce = (Boolean) newValue;
+                        if (reduce == getReduceAnimations(LimboSettingsManager.this))
+                            return false;
+                        if (MachineController.getInstance().isRunning()) {
+                            // Restarting would take the running VM down with the process.
+                            ToastUtils.toastShort(LimboSettingsManager.this,
+                                    getString(R.string.motionNeedsStoppedVM));
+                            return false;
+                        }
+                        // 自己写：CheckBoxPreference 在返回 true 时才写，而且用的是
+                        // apply()，进程 150ms 后就没了，那条异步写会跟着丢
+                        setReduceAnimations(LimboSettingsManager.this, reduce);
+                        Relaunch.restart(LimboSettingsManager.this);
+                        return true;
+                    }
+                });
     }
 
     /**

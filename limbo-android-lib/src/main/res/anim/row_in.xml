@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  文件列表单行的入场：从下方 40% 行高处升上来，同时淡入。
+  位移用 emphasized-decelerate（快起长收），透明度更短更快，避免拖影。
+  注意 fillAfter 保持默认的 false：动画结束后视图回到原位/全不透明，
+  即使动画被系统打断也不会留下半透明的行。
+-->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shareInterpolator="false">
+
+    <translate
+        android:duration="260"
+        android:fromYDelta="40%"
+        android:interpolator="@anim/curve_emphasized_decelerate"
+        android:toYDelta="0%" />
+
+    <alpha
+        android:duration="190"
+        android:fromAlpha="0"
+        android:interpolator="@anim/curve_emphasized_decelerate"
+        android:toAlpha="1" />
+</set>

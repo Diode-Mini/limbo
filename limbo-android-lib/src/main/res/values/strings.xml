@@ -144,6 +144,10 @@
     <string name="paused">Paused</string>
     <string name="orientation">Orientation</string>
     <string name="keyboard">Keyboard</string>
+    <string name="keyboardDevice">Keyboard device</string>
+    <string name="qemuVersion">QEMU version</string>
+    <string name="qemuVersionNeedStop">Stop the VM before switching the QEMU version.</string>
+    <string name="SaveVMLegacyUnsupported">QEMU 2.9.1 cannot save VM state. Switch to 11.1.1 to use this feature.</string>
     <string name="toolbarOn">Toolbar On</string>
     <string name="mouse">Mouse</string>
     <string name="fullscreen">Fullscreen</string>
@@ -458,6 +462,12 @@
     <string name="cat_fixes">Fixes</string>
     <string name="cat_screen_immersion">Screen Immersion</string>
     <string name="cat_updates">Updates</string>
+    <string name="cat_motion">Motion</string>
+
+    <!-- Animation downgrade switch -->
+    <string name="reduceAnimations">Remove animations</string>
+    <string name="reduceAnimationsSummary">Turns off interface transition animations. Smoother on low-end devices; changing this restarts Limbo.</string>
+    <string name="motionNeedsStoppedVM">Stop the virtual machine before changing this setting</string>
 
 
     <!-- Main screen summaries -->

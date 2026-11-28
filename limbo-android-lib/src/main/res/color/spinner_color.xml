@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spinner / 列表项文字色。
+  原先是硬编码的 #FFFFFF / #808080，跟 M3 主题里的 onSurface、
+  primary 对不上（选中态应该是主色，而不是纯白）。
+-->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:color="#808080" android:state_enabled="false" />
-    <item android:color="#FFFFFF" android:state_activated="true" />
-    <item android:color="#FFFFFF" /> <!-- not selected -->
+    <item android:color="@color/md_outline" android:state_enabled="false" />
+    <item android:color="@color/md_primary" android:state_activated="true" />
+    <item android:color="@color/md_on_surface" /> <!-- not selected -->
 </selector>

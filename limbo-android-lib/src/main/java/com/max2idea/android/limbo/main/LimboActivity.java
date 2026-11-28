@@ -41,7 +41,9 @@ import android.view.Display;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.SubMenu;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.View.OnClickListener;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
@@ -88,6 +90,7 @@ import com.max2idea.android.limbo.machine.VgaMemory;
 import com.max2idea.android.limbo.jni.VMExecutor;
 import com.max2idea.android.limbo.network.NetworkUtils;
 import com.max2idea.android.limbo.toast.ToastUtils;
+import com.max2idea.android.limbo.ui.Motion;
 import com.max2idea.android.limbo.ui.SpinnerAdapter;
 import com.max2idea.android.limbo.updates.UpdateChecker;
 
@@ -95,6 +98,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Hashtable;
 import java.util.Observable;
 import java.util.Observer;
@@ -119,6 +123,9 @@ public class LimboActivity extends AppCompatActivity
     private static final int SETTINGS = 13;
     private static final int TOOLS = 14;
     private static final int IMPORT_BIOS_FILE = 15;
+    private static final int QEMU_VERSION_MENU = 16;
+    private static final int QEMU_ITEM_11 = 17;
+    private static final int QEMU_ITEM_29 = 18;
 
     // disk mapping
     private static final Hashtable<FileType, DiskInfo> diskMapping = new Hashtable<>();
@@ -130,6 +137,8 @@ public class LimboActivity extends AppCompatActivity
 
     //Widgets
     private ImageView mStatus;
+    // 上一次的电源图标：只有图标真的换了才弹一下，Running→Paused 这种只换字
+    private int mLastStatusIcon = 0;
     private EditText mDNS;
     private EditText mHOSTFWD;
     private EditText mAppend;
@@ -183,6 +192,7 @@ public class LimboActivity extends AppCompatActivity
     private CheckBox mEnableMTTCG;
     private Spinner mUsbController;
     private Spinner mKeyboard;
+    private Spinner mKeyboardDevice;
     private Spinner mMouse;
 
     // buttons
@@ -223,43 +233,60 @@ public class LimboActivity extends AppCompatActivity
             @Override
             public void run() {
                 if (MachineController.getInstance().isRunning() || status_changed == MachineStatus.Running) {
-                    mStatus.setImageResource(R.drawable.on);
+                    setStatusIcon(R.drawable.on);
                     if (mUI.getSelectedItemPosition() == 0) {
                         // VNC
-                        mStatusText.setText(R.string.Running);
+                        setStatusText(R.string.Running);
                         //XXX: we block the user from changing the drives
                         // from this activitybecause sdl is suspended and the thread will block
                         // so they have to change it from within the SDL Activity
                         enableRemovableDiskValues(true);
                     } else {
                         // SDL is always suspend in the background
-                        mStatusText.setText(R.string.Suspended);
+                        setStatusText(R.string.Suspended);
                         enableRemovableDiskValues(false);
                     }
                     unlockRemovableDevices(false);
                     enableNonRemovableDeviceOptions(false);
                     mMachine.setEnabled(false);
                 } else if (status_changed == MachineStatus.Ready || status_changed == MachineStatus.Stopped) {
-                    mStatus.setImageResource(R.drawable.off);
-                    mStatusText.setText(R.string.Stopped);
+                    setStatusIcon(R.drawable.off);
+                    setStatusText(R.string.Stopped);
                     unlockRemovableDevices(true);
                     enableRemovableDiskValues(true);
                     enableNonRemovableDeviceOptions(true);
                 } else if (status_changed == MachineStatus.Saving) {
-                    mStatus.setImageResource(R.drawable.on);
-                    mStatusText.setText(R.string.savingState);
+                    setStatusIcon(R.drawable.on);
+                    setStatusText(R.string.savingState);
                     unlockRemovableDevices(false);
                     enableRemovableDiskValues(false);
                     enableNonRemovableDeviceOptions(false);
                 } else if (status_changed == MachineStatus.Paused) {
-                    mStatus.setImageResource(R.drawable.on);
-                    mStatusText.setText(R.string.paused);
+                    setStatusIcon(R.drawable.on);
+                    setStatusText(R.string.paused);
                     unlockRemovableDevices(false);
                     enableRemovableDiskValues(false);
                     enableNonRemovableDeviceOptions(false);
                 }
             }
         });
+    }
+
+    /**
+     * 电源图标只在真的换了图时弹一下。虚拟机内部 Running→Paused 只换文字，
+     * 图标一直是 on，这时候再弹就成了噪音。
+     */
+    private void setStatusIcon(int resId) {
+        if (mLastStatusIcon == resId) {
+            return;
+        }
+        mLastStatusIcon = resId;
+        mStatus.setImageResource(resId);
+        Motion.pulse(mStatus);
+    }
+
+    private void setStatusText(int resId) {
+        Motion.swapText(mStatusText, getString(resId));
     }
 
     private void onTap() {
@@ -681,6 +708,18 @@ public class LimboActivity extends AppCompatActivity
             }
         });
 
+        mKeyboardDevice.setOnItemSelectedListener(new OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
+                if (getMachine() == null)
+                    return;
+                String device = (String) ((ArrayAdapter<?>) mKeyboardDevice.getAdapter()).getItem(position);
+                notifyFieldChange(MachineProperty.KEYBOARD_DEVICE, device);
+            }
+
+            public void onNothingSelected(AdapterView<?> parentView) {
+            }
+        });
+
         mUsbController.setOnItemSelectedListener(new OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parentView, View selectedItemView, int position, long id) {
                 if (getMachine() == null)
@@ -956,6 +995,7 @@ public class LimboActivity extends AppCompatActivity
             return;
         mUI.setOnItemSelectedListener(null);
         mKeyboard.setOnItemSelectedListener(null);
+        mKeyboardDevice.setOnItemSelectedListener(null);
         mMouse.setOnItemSelectedListener(null);
         if (mUsbController != null)
             mUsbController.setOnItemSelectedListener(null);
@@ -1009,6 +1049,11 @@ public class LimboActivity extends AppCompatActivity
         restore();
         setupListeners();
         addGenericOperatingSystems();
+        // 首屏入场：12 个卡片按 24ms 的节奏逐条浮入，而不是一次性画出来
+        ViewGroup content = findViewById(R.id.scroll_content);
+        if (content != null) {
+            Motion.staggerIn(content);
+        }
     }
 
     private void setupAppEnvironment() {
@@ -1295,6 +1340,7 @@ public class LimboActivity extends AppCompatActivity
         populateSoundcardConfig();
         populateUI();
         populateKeyboardLayout();
+        populateKeyboardDevice();
         populateMouse();
         populateUsbControllers();
     }
@@ -1326,7 +1372,9 @@ public class LimboActivity extends AppCompatActivity
     }
 
     private void createMachine(String machineName) {
-        notifyAction(MachineAction.CREATE_VM, machineName);
+        // Machines live in a per-runtime namespace: the name carries the
+        // version suffix so "abc" can exist in both 11.1.1 and 2.9.1.
+        notifyAction(MachineAction.CREATE_VM, QemuVersions.withSuffix(machineName));
     }
 
     private void machineCreated() {
@@ -1366,7 +1414,7 @@ public class LimboActivity extends AppCompatActivity
                         mMachine.setSelection(0);
                         notifyAction(MachineAction.LOAD_VM, null);
                         populateAttributesUI();
-                        ToastUtils.toastShort(LimboActivity.this, getString(R.string.MachineDeleted) + ": " + name);
+                        ToastUtils.toastShort(LimboActivity.this, getString(R.string.MachineDeleted) + ": " + QemuVersions.displayName(name));
                         setupMiscOptions();
                         setupNonRemovableDiskListeners();
                         enableRemovableDiskListeners();
@@ -1444,6 +1492,8 @@ public class LimboActivity extends AppCompatActivity
         //ui
         mUI.setEnabled(flag);
         mKeyboard.setEnabled(Config.enableKeyboardLayoutOption && flag);
+        if (mKeyboardDevice != null)
+            mKeyboardDevice.setEnabled(flag);
         mMouse.setEnabled(Config.enableMouseOption && flag);
 
         // Enable everything except removable devices
@@ -1671,11 +1721,9 @@ public class LimboActivity extends AppCompatActivity
     }
 
     public void toggleSectionVisibility(View view) {
-        if (view.getVisibility() == View.VISIBLE) {
-            view.setVisibility(View.GONE);
-        } else if (view.getVisibility() == View.GONE || view.getVisibility() == View.INVISIBLE) {
-            view.setVisibility(View.VISIBLE);
-        }
+        // 原来直接 setVisibility 硬切；改成高度+透明度一起走贝塞尔曲线，
+        // 连点时会从当前高度接着走而不是跳回 0（见 Motion.toggleSection）
+        Motion.toggleSection(view);
     }
 
     public void setupWidgets() {
@@ -1683,12 +1731,15 @@ public class LimboActivity extends AppCompatActivity
         mScrollView = findViewById(R.id.scroll_view);
         mStatus = findViewById(R.id.statusVal);
         mStatus.setImageResource(R.drawable.off);
+        mLastStatusIcon = R.drawable.off;
         mStatusText = findViewById(R.id.statusStr);
 
         mStart = findViewById(R.id.startvm);
         mPause = findViewById(R.id.pausevm);
         mStop = findViewById(R.id.stopvm);
         mRestart = findViewById(R.id.restartvm);
+        // 按下缩到 0.92，松手用回弹曲线弹回——四个按钮共用同一段手感
+        Motion.pressFeedback(mStart, mPause, mStop, mRestart);
 
         //Machine
         mMachine = findViewById(R.id.machineval);
@@ -1700,6 +1751,7 @@ public class LimboActivity extends AppCompatActivity
             mUI.setEnabled(false);
 
         mKeyboard = findViewById(R.id.keyboardval);
+        mKeyboardDevice = findViewById(R.id.keyboarddeviceval);
         mMouse = findViewById(R.id.mouseval);
 
         //cpu/board
@@ -2242,6 +2294,7 @@ public class LimboActivity extends AppCompatActivity
         SpinnerAdapter.setDiskAdapterValue(mUI, getMachine().getEnableVNC() == 1 ? "VNC" : "SDL");
         SpinnerAdapter.setDiskAdapterValue(mMouse, fixMouseValue(getMachine().getMouse()));
         SpinnerAdapter.setDiskAdapterValue(mKeyboard, getMachine().getKeyboard());
+        SpinnerAdapter.setDiskAdapterValue(mKeyboardDevice, getMachine().getKeyboardDevice());
         String usbController = getMachine().getUsbController();
         SpinnerAdapter.setDiskAdapterValue(mUsbController,
                 (usbController == null || usbController.equals("none")) ? "Default" : usbController);
@@ -2819,6 +2872,14 @@ public class LimboActivity extends AppCompatActivity
         mKeyboard.setSelection(0);
     }
 
+    private void populateKeyboardDevice() {
+        ArrayList<String> arrList = ArchDefinitions.getKeyboardDeviceValues(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, arrList);
+        adapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+        mKeyboardDevice.setAdapter(adapter);
+        mKeyboardDevice.invalidate();
+    }
+
     private void populateMouse() {
         ArrayList<String> arrList = ArchDefinitions.getMouseValues(this);
         ArrayAdapter<String> mouseAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, arrList);
@@ -2868,6 +2929,35 @@ public class LimboActivity extends AppCompatActivity
         }
     }
 
+    /**
+     * Spinner adapter that hides the runtime suffix in machine names.
+     *
+     * <p>The stored name stays "{@code DOS-291}" so the two runtimes cannot
+     * collide, but the user only ever sees "{@code DOS}". Everything that looks
+     * a value up still goes through {@link ArrayAdapter#getItem(int)}, so the
+     * real name is what reaches the database.</p>
+     */
+    private static final class MachineNameAdapter extends ArrayAdapter<String> {
+
+        MachineNameAdapter(Context context, int resource, List<String> objects) {
+            super(context, resource, objects);
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            TextView view = (TextView) super.getView(position, convertView, parent);
+            view.setText(QemuVersions.displayName(getItem(position)));
+            return view;
+        }
+
+        @Override
+        public View getDropDownView(int position, View convertView, ViewGroup parent) {
+            TextView view = (TextView) super.getDropDownView(position, convertView, parent);
+            view.setText(QemuVersions.displayName(getItem(position)));
+            return view;
+        }
+    }
+
     private void populateMachines(final String machineValue) {
         Thread thread = new Thread(new Runnable() {
             public void run() {
@@ -2876,7 +2966,7 @@ public class LimboActivity extends AppCompatActivity
                 machinesList.addAll(machinesDB);
                 new Handler(Looper.getMainLooper()).post(new Runnable() {
                     public void run() {
-                        ArrayAdapter<String> machineAdapter = new ArrayAdapter<>(LimboActivity.this, R.layout.custom_spinner_item, machinesList);
+                        ArrayAdapter<String> machineAdapter = new MachineNameAdapter(LimboActivity.this, R.layout.custom_spinner_item, machinesList);
                         machineAdapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
                         mMachine.setAdapter(machineAdapter);
                         mMachine.invalidate();
@@ -2980,6 +3070,13 @@ public class LimboActivity extends AppCompatActivity
         }
         menu.add(0, IMPORT_BIOS_FILE, 0, R.string.ImportBIOSFile).setIcon(R.drawable.importvms);
         menu.add(0, SETTINGS, 0, R.string.Settings).setIcon(R.drawable.settings);
+        // Second-level menu: pick the emulator runtime. Switching restarts the
+        // app because both QEMU builds are native libraries in this process.
+        SubMenu qemuMenu = menu.addSubMenu(0, QEMU_VERSION_MENU, 0, getString(R.string.qemuVersion));
+        qemuMenu.add(0, QEMU_ITEM_11, 0, Config.QEMU_VERSION_11)
+                .setCheckable(true).setChecked(!QemuVersions.isLegacy());
+        qemuMenu.add(0, QEMU_ITEM_29, 0, Config.QEMU_VERSION_29)
+                .setCheckable(true).setChecked(QemuVersions.isLegacy());
         menu.add(0, TOOLS, 0, R.string.advancedTools).setIcon(R.drawable.advanced);
         menu.add(0, VIEWLOG, 0, R.string.ViewLog).setIcon(android.R.drawable.ic_menu_view);
         menu.add(0, HELP, 0, R.string.help).setIcon(R.drawable.help);
@@ -3021,6 +3118,10 @@ public class LimboActivity extends AppCompatActivity
             promptMachineName(this);
         } else if (item.getItemId() == SETTINGS) {
             showSettings();
+        } else if (item.getItemId() == QEMU_ITEM_11) {
+            switchQemuVersion(Config.QEMU_VERSION_11);
+        } else if (item.getItemId() == QEMU_ITEM_29) {
+            switchQemuVersion(Config.QEMU_VERSION_29);
         } else if (item.getItemId() == TOOLS) {
             LimboActivityCommon.goToURL(this, Config.toolsLink);
         } else if (item.getItemId() == EXPORT) {
@@ -3048,12 +3149,34 @@ public class LimboActivity extends AppCompatActivity
         startActivity(i);
     }
 
+    /**
+     * Switches the emulator runtime and restarts the app. Both QEMU builds are
+     * native libraries already mapped into this process and a library cannot be
+     * unloaded and replaced, so a fresh process is the only safe way to switch.
+     */
+    private void switchQemuVersion(final String version) {
+        if (version.equals(QemuVersions.current()))
+            return;
+        if (MachineController.getInstance().isRunning()) {
+            ToastUtils.toastShort(this, getString(R.string.qemuVersionNeedStop));
+            return;
+        }
+        // Written synchronously: the process dies a few hundred milliseconds from
+        // now and SharedPreferences.apply() could still be sitting in a queue.
+        LimboSettingsManager.setQemuVersion(this, version);
+
+        // Both QEMU builds are native libraries already mapped into this process
+        // and a library cannot be unloaded and replaced, so a fresh process is the
+        // only safe way to switch.
+        Relaunch.restart(this);
+    }
+
     public void promptDeleteMachine() {
         if (getMachine() == null) {
             ToastUtils.toastShort(this, getString(R.string.NoMachineSelected));
             return;
         }
-        new AlertDialog.Builder(this).setTitle(getString(R.string.DeleteVM) + ": " + getMachine().getName())
+        new AlertDialog.Builder(this).setTitle(getString(R.string.DeleteVM) + ": " + QemuVersions.displayName(getMachine().getName()))
                 .setMessage(R.string.deleteVMWarning)
                 .setPositiveButton(getString(android.R.string.yes), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
@@ -3224,10 +3347,13 @@ public class LimboActivity extends AppCompatActivity
                 if (params[0] instanceof MachineProperty) {
                     MachineProperty property = (MachineProperty) params[0];
                     if (property == MachineProperty.UI) {
-                        if (getMachine().getEnableVNC() != 1)
-                            mSoundCard.setEnabled(true);
-                        else
-                            mSoundCard.setEnabled(true);
+                        /*
+                         * Both branches used to enable the spinner, so switching
+                         * to VNC left the sound card editable until the next
+                         * redraw. Reuse the shared rule instead of duplicating
+                         * it: VNC has no audio channel and must lock the card.
+                         */
+                        enableNonRemovableDeviceOptions(true);
                     }
                 }
                 updateSummary();

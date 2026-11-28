@@ -74,6 +74,12 @@ public class LimboActivityCommon {
      * Replaces the old Pause VM implementation (fd: migration + PAUSED flag).
      */
     public static void promptSaveVM(final Activity activity, final ViewListener viewListener) {
+        // 2.9.1 cannot read back a file: migration stream, so saving is
+        // unavailable there. Refuse before showing the confirmation dialog.
+        if (QemuVersions.isLegacy()) {
+            ToastUtils.toastLong(activity, activity.getString(R.string.SaveVMLegacyUnsupported));
+            return;
+        }
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {

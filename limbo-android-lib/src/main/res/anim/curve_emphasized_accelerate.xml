@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  XML 版的 M3 emphasized-accelerate，和 Motion.ACCELERATE 同一条曲线。
+  用于退出类动画：慢起步、果断离开。
+-->
+<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:controlX1="0.3"
+    android:controlY1="0"
+    android:controlX2="0.8"
+    android:controlY2="0.15" />

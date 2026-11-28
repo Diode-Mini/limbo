@@ -6,6 +6,7 @@
     android:layout_height="wrap_content"
     android:layout_gravity="center|center_vertical"
     android:background="@drawable/border"
+    android:layout_marginBottom="12dp"
     android:gravity="center|center_vertical"
     android:orientation="vertical"
     android:padding="15dp"
@@ -15,13 +16,14 @@
     <LinearLayout
         android:id="@+id/bootheaderl"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
 
+        android:gravity="center_vertical"
         >
 
         <ImageView
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:src="@drawable/drives" />
 
 
@@ -33,7 +35,7 @@
             android:gravity="center|center_vertical"
             android:padding="10dp"
             android:text="@string/tab_boot"
-            android:textSize="20sp"
+            android:textSize="18sp"
             android:textStyle="bold" />
 
 
@@ -80,7 +82,7 @@
                 android:text="@string/label_boot_from"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/bootfromval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -112,7 +114,7 @@
                 android:text="@string/label_bios"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/biosval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -144,7 +146,7 @@
                 android:text="@string/label_kernel"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/kernelval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -177,7 +179,7 @@
                 android:text="@string/label_initrd"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/initrdval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"

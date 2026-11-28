@@ -5,6 +5,7 @@
     android:layout_width="fill_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/border"
+    android:layout_marginBottom="12dp"
     android:gravity="center|center_vertical"
     android:orientation="vertical"
     android:padding="15dp"
@@ -13,13 +14,14 @@
     <LinearLayout
         android:id="@+id/storageheaderl"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
 
+        android:gravity="center_vertical"
         >
 
         <ImageView
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:src="@drawable/harddisk" />
 
         <TextView
@@ -30,7 +32,7 @@
             android:gravity="center|center_vertical"
             android:padding="10dp"
             android:text="@string/tab_disks"
-            android:textSize="20sp"
+            android:textSize="18sp"
             android:textStyle="bold" />
 
 
@@ -77,7 +79,7 @@
                 android:text="@string/label_hdd_a"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/hdaimgval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -110,7 +112,7 @@
                 android:text="@string/label_hdd_b"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/hdbimgval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -144,7 +146,7 @@
                 android:text="@string/label_hdd_c"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/hdcimgval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -178,7 +180,7 @@
                 android:text="@string/label_hdd_d"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/hddimgval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -210,7 +212,7 @@
                 android:text="@string/SharedFolder"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/sharedfolderval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"

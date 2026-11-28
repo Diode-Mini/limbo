@@ -31,7 +31,7 @@
                     android:paddingRight="5dp"
                     android:src="@drawable/cdrom" />
 
-                <Spinner
+                <com.max2idea.android.limbo.ui.MotionSpinner
                     android:id="@+id/cdromimgval"
                     android:layout_width="fill_parent"
                     android:layout_height="wrap_content"
@@ -58,7 +58,7 @@
                     android:paddingRight="5dp"
                     android:src="@drawable/floppy" />
 
-                <Spinner
+                <com.max2idea.android.limbo.ui.MotionSpinner
                     android:id="@+id/floppyimgval"
                     android:layout_width="fill_parent"
                     android:layout_height="wrap_content"
@@ -86,7 +86,7 @@
                     android:src="@drawable/floppy" />
 
 
-                <Spinner
+                <com.max2idea.android.limbo.ui.MotionSpinner
                     android:id="@+id/floppybimgval"
                     android:layout_width="fill_parent"
                     android:layout_height="wrap_content"
@@ -114,7 +114,7 @@
                     android:paddingRight="5dp"
                     android:src="@drawable/sdcard" />
 
-                <Spinner
+                <com.max2idea.android.limbo.ui.MotionSpinner
                     android:id="@+id/sdimgval"
                     android:layout_width="fill_parent"
                     android:layout_height="wrap_content"

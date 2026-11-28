@@ -7,6 +7,7 @@ import com.max2idea.android.limbo.main.Config;
 import com.max2idea.android.limbo.main.LimboActivity;
 import com.max2idea.android.limbo.links.LinksManager;
 import com.max2idea.android.limbo.main.LimboApplication;
+import com.max2idea.android.limbo.main.QemuVersions;
 
 public class LimboEmuActivity extends LimboActivity {
 
@@ -54,6 +55,14 @@ public class LimboEmuActivity extends LimboActivity {
     }
 
     protected void loadQEMULib() {
+        // Never map both QEMU builds into one process. They export ~9000 symbols
+        // with identical names (qemu_mutex_init, qemu_global_mutex, error_report,
+        // ...), and the first library loaded with RTLD_GLOBAL wins the lookup for
+        // the second one, which then operates on the wrong QemuMutex layout.
+        if (QemuVersions.isLegacy()) {
+            System.loadLibrary("qemu291-system-x86_64");
+            return;
+        }
         try {
             System.loadLibrary("qemu-system-i386");
         } catch (Error ex) {

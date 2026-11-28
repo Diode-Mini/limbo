@@ -24,6 +24,7 @@ import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.install.Installer;
 import com.max2idea.android.limbo.main.Config;
 import com.max2idea.android.limbo.main.LimboApplication;
+import com.max2idea.android.limbo.main.QemuVersions;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,13 +37,15 @@ public class ArchDefinitions {
 
     public static ArrayList<String> getSoundcards(Context context) {
         ArrayList<String> commonSoundcards = new ArrayList<>();
-        commonSoundcards.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.common_soundcards)));
+        commonSoundcards.addAll(Arrays.asList(Installer.getAttrs(context,
+                QemuVersions.isLegacy() ? R.raw.common_soundcards_291 : R.raw.common_soundcards)));
         return commonSoundcards;
     }
 
     public static ArrayList<String> getNetworkDevices(Context context) {
         ArrayList<String> commonNetworkCards = new ArrayList<>();
-        commonNetworkCards.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.common_nic_cards)));
+        commonNetworkCards.addAll(Arrays.asList(Installer.getAttrs(context,
+                QemuVersions.isLegacy() ? R.raw.common_nic_cards_291 : R.raw.common_nic_cards)));
 
         ArrayList<String> networkCards = new ArrayList<>();
         switch (LimboApplication.arch) {
@@ -183,18 +186,24 @@ public class ArchDefinitions {
             // support, so the device is simply not compiled in. Offering it
             // only produced a "Property 'qxl' not found" style startup error.
             vgaValues.add("virtio");
-            // QEMU 11.1.3 ati-vga is a single device whose two chipsets are
-            // selected through the "model" property (hw/display/ati.c
-            // ati_model_aliases): rage128p (default) and rv100.
-            vgaValues.add("ati-vga,model=rage128p");
-            vgaValues.add("ati-vga,model=rv100");
-            // NV15 (GeForce2 GTS / Quadro2 Pro), contributed device model.
-            vgaValues.add("nvidia-quadro2");
-            vgaValues.add("virtio-gpu-pci");
-            vgaValues.add("virtio-vga");
-            vgaValues.add("bochs-display");
-            vgaValues.add("secondary-vga");
-            vgaValues.add("ramfb");
+            if (QemuVersions.isLegacy()) {
+                // 2.9.1 predates ati-vga, nvidia-quadro2, bochs-display,
+                // secondary-vga and ramfb, so only the classic adapters are
+                // offered for that runtime.
+            } else {
+                // QEMU 11.1.3 ati-vga is a single device whose two chipsets are
+                // selected through the "model" property (hw/display/ati.c
+                // ati_model_aliases): rage128p (default) and rv100.
+                vgaValues.add("ati-vga,model=rage128p");
+                vgaValues.add("ati-vga,model=rv100");
+                // NV15 (GeForce2 GTS / Quadro2 Pro), contributed device model.
+                vgaValues.add("nvidia-quadro2");
+                vgaValues.add("virtio-gpu-pci");
+                vgaValues.add("virtio-vga");
+                vgaValues.add("bochs-display");
+                vgaValues.add("secondary-vga");
+                vgaValues.add("ramfb");
+            }
         }
 
         //override vga for sun4m (32bit) machines to cg3
@@ -220,11 +229,33 @@ public class ArchDefinitions {
         return arrList;
     }
 
+    /**
+     * Keyboard controller shown to the guest. "ps2" is the machine type's own
+     * i8042 and emits no -device at all, mirroring how the mouse list works.
+     */
+    public static ArrayList<String> getKeyboardDeviceValues(Context context) {
+        ArrayList<String> arrList = new ArrayList<>();
+        arrList.add("ps2");
+        arrList.add("usb-kbd");
+        // Needs a guest-side virtio-input driver: built in on Linux, an extra
+        // driver package on Windows. 2.9.1 has no virtio-input at all.
+        if (!QemuVersions.isLegacy())
+            arrList.add("virtio-keyboard-pci");
+        return arrList;
+    }
+
     public static ArrayList<String> getMouseValues(Context context) {
         ArrayList<String> arrList = new ArrayList<>();
         arrList.add("ps2");
         arrList.add("usb-mouse");
         arrList.add("usb-tablet" + " " + context.getString(R.string.fixesMouseParen));
+        // virtio input pairs behave like their USB counterparts but need a
+        // guest-side virtio-input driver (in-tree on Linux, extra on Windows).
+        // 2.9.1 has no virtio-input at all.
+        if (!QemuVersions.isLegacy()) {
+            arrList.add("virtio-mouse-pci");
+            arrList.add("virtio-tablet-pci");
+        }
         return arrList;
     }
 
@@ -249,7 +280,7 @@ public class ArchDefinitions {
             case x86:
             case x86_64:
                 arrList.add("Default");
-                arrList.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.x86_cpu)));
+                arrList.addAll(Arrays.asList(Installer.getAttrs(context, QemuVersions.isLegacy() ? R.raw.x86_cpu_291 : R.raw.x86_cpu)));
                 break;
             case arm:
             case arm64:
@@ -280,7 +311,7 @@ public class ArchDefinitions {
             case x86:
             case x86_64:
                 arrList.add("Default");
-                arrList.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.x86_machine_types)));
+                arrList.addAll(Arrays.asList(Installer.getAttrs(context, QemuVersions.isLegacy() ? R.raw.x86_machine_types_291 : R.raw.x86_machine_types)));
                 break;
             case arm:
             case arm64:

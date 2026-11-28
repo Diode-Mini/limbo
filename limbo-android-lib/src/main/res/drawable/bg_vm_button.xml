@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- M3 Filled Tonal IconButton 容器：圆形主色容器 + 涟漪 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#40D3E3FD">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/md_primary_container" />
+        </shape>
+    </item>
+</ripple>

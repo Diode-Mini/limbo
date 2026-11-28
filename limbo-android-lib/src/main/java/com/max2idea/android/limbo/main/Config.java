@@ -224,4 +224,16 @@ public class Config {
     // Class that starts when user presses notification
     public static Class<?> clientClass = null;
 
+    // --- QEMU runtimes ---------------------------------------------------
+    // Two emulator builds ship in the same APK. 11.1.1 is the default and
+    // handles every guest; 2.9.1 is kept because its TCG is far faster for
+    // DOS-era guests. Machines are stored per runtime, and their names carry
+    // a suffix so the same display name can exist in both.
+    public static final String QEMU_VERSION_11 = "11.1.1";
+    public static final String QEMU_VERSION_29 = "2.9.1";
+    public static final String QEMU_VERSION_DEFAULT = QEMU_VERSION_11;
+
+    public static final String QEMU_SUFFIX_11 = "-1111";
+    public static final String QEMU_SUFFIX_29 = "-291";
+
 }

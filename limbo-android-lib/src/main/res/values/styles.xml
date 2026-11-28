@@ -1,11 +1,133 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Base application theme. -->
+    <!-- 旧主题保留（当前未被 manifest 引用，避免其它入口失效） -->
     <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
-        <!-- Customize your theme here. -->
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
+    </style>
+
+    <!--
+      Material 3 深色基础主题。
+      文件管理 / 设置页依赖 application 主题自带的 ActionBar，所以保留带 ActionBar 的版本；
+      主界面和虚拟机界面用 .NoActionBar 变体（它们各自布局里有 Toolbar）。
+    -->
+    <style name="Theme.Limbo.Base" parent="Theme.Material3.Dark">
+        <item name="colorPrimary">@color/md_primary</item>
+        <item name="colorOnPrimary">@color/md_on_primary</item>
+        <item name="colorPrimaryContainer">@color/md_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/md_on_primary_container</item>
+
+        <item name="colorSecondary">@color/md_secondary</item>
+        <item name="colorOnSecondary">@color/md_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/md_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/md_on_secondary_container</item>
+
+        <item name="colorError">@color/md_error</item>
+        <item name="colorOnError">@color/md_on_error</item>
+        <item name="colorErrorContainer">@color/md_error_container</item>
+        <item name="colorOnErrorContainer">@color/md_on_error_container</item>
+
+        <item name="android:colorBackground">@color/md_background</item>
+        <item name="colorOnBackground">@color/md_on_background</item>
+        <item name="colorSurface">@color/md_surface</item>
+        <item name="colorOnSurface">@color/md_on_surface</item>
+        <item name="colorSurfaceVariant">@color/md_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/md_on_surface_variant</item>
+        <item name="colorOutline">@color/md_outline</item>
+        <item name="colorOutlineVariant">@color/md_outline_variant</item>
+
+        <item name="colorSurfaceContainerLow">@color/md_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/md_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/md_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/md_surface_container_highest</item>
+
+        <!-- 系统栏跟随深色背景，避免顶部出现浅色断层 -->
+        <item name="android:statusBarColor">@color/md_background</item>
+        <item name="android:navigationBarColor">@color/md_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/md_background</item>
+
+        <!-- 框架自带的 ListActivity / PreferenceActivity 只认 android: 前缀的这两个属性 -->
+        <item name="android:windowActionBar">true</item>
+        <item name="android:windowNoTitle">false</item>
+
+        <!--
+          兼容仍读取 AppCompat 属性的旧控件：设置页的 Preference 框架、
+          Spinner、尚未替换的 CheckBox 都靠这几个值取色，
+          不覆盖会退回 Material 默认的紫色。
+        -->
+        <item name="colorAccent">@color/md_primary</item>
+        <item name="colorPrimaryDark">@color/md_background</item>
+        <item name="colorControlActivated">@color/md_primary</item>
+        <item name="colorControlNormal">@color/md_on_surface_variant</item>
+
+        <!--
+          android.app.AlertDialog / framework 控件只认 android: 前缀的同名属性，
+          AppCompat 的 colorAccent 对它们完全无效。全工程 37 处对话框大多是
+          framework AlertDialog，不在这里补一份就会走 Theme.Material.Dialog.Alert
+          的默认色，跟主界面脱节。
+        -->
+        <item name="android:colorAccent">@color/md_primary</item>
+        <item name="android:colorControlActivated">@color/md_primary</item>
+        <item name="android:colorControlNormal">@color/md_on_surface_variant</item>
+        <item name="android:colorEdgeEffect">@color/md_primary</item>
+        <item name="android:alertDialogTheme">@style/Limbo.Dialog.Alert</item>
+
+        <!--
+          PopupWindow 的默认底板。系统 dropdown 原本是 abc_popup_background_mtrl_mult，
+          只有 2dp 圆角，在 #111318 上边缘几乎是硬的；换成和卡片同一套的 14dp。
+          AppCompatPopupWindow 在 attrs 里找不到 popupBackground 时会回落到主题，所以这一条
+          对全部 33 个 Spinner 一次生效，不用逐个布局去加属性。
+        -->
+        <item name="android:popupBackground">@drawable/bg_spinner_popup</item>
+    </style>
+
+    <!--
+      框架对话框配色：背景用 M3 的 surface container high，
+      正文/次要文字跟随主题，光标和下划线用 colorPrimary。
+      继承 Theme.Material.Dialog.Alert 以保留系统自带的窗口阴影与边距。
+    -->
+    <style name="Limbo.Dialog.Alert" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/md_primary</item>
+        <item name="android:colorBackground">@color/md_surface_container</item>
+        <item name="android:windowBackground">@drawable/limbo_dialog_surface</item>
+        <item name="android:textColorPrimary">@color/md_on_surface</item>
+        <item name="android:textColorSecondary">@color/md_on_surface_variant</item>
+        <item name="android:textColorTertiary">@color/md_on_surface_variant</item>
+        <!-- 标题栏与分割线：M3 不用实心色条，这里压到背景同色 -->
+        <item name="android:colorPrimaryDark">@color/md_surface_container</item>
+        <item name="android:colorPrimary">@color/md_primary</item>
+    </style>
+
+    <!-- 带 ActionBar：文件管理器、设置页沿用系统标题栏 -->
+    <style name="Theme.Limbo" parent="Theme.Limbo.Base">
+        <!--
+          这两页是框架自带的 PreferenceActivity / ListActivity，
+          用的是 android: 前缀的 ActionBar 样式。不覆盖的话它会跟着
+          colorPrimary 走，在深色界面上顶出一条浅蓝色栏。
+        -->
+        <item name="android:actionBarStyle">@style/Limbo.ActionBar</item>
+    </style>
+
+    <style name="Limbo.ActionBar" parent="@android:style/Widget.Material.ActionBar.Solid">
+        <item name="android:background">@color/md_background</item>
+        <item name="android:elevation">0dp</item>
+        <item name="android:titleTextStyle">@style/Limbo.ActionBar.Title</item>
+    </style>
+
+    <style name="Limbo.ActionBar.Title"
+        parent="@android:style/TextAppearance.Material.Widget.ActionBar.Title">
+        <item name="android:textColor">@color/md_on_surface</item>
+    </style>
+
+    <!-- 无 ActionBar：主界面、虚拟机界面用布局内 Toolbar -->
+    <style name="Theme.Limbo.NoActionBar" parent="Theme.Limbo.Base">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 
     <style name="Transparent" parent="@android:style/Theme.Dialog"></style>
@@ -18,6 +140,17 @@
     <style name="leftEllipsisSimpleSpinnerItem" parent="@android:style/Widget.TextView.SpinnerItem">
         <item name="android:ellipsize">start</item>
         <item name="android:singleLine">true</item>
+    </style>
+
+    <!--
+      Spinner 下拉弹窗的窗口动画。
+      名字不能带点：带点的样式名会被 aapt 当成“隐式父类”，
+      去找一个不存在的 MotionSpinner.Popup 而报错。这里显式写 parent="" 断开继承。
+      通过 ListPopupWindow.setAnimationStyle() 挂到系统 dropdown 上，见 MotionSpinner。
+    -->
+    <style name="MotionSpinnerPopup" parent="">
+        <item name="android:windowEnterAnimation">@anim/spinner_dropdown_in</item>
+        <item name="android:windowExitAnimation">@anim/spinner_dropdown_out</item>
     </style>
 
 </resources>

@@ -27,6 +27,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
 import com.max2idea.android.limbo.main.Config;
+import com.max2idea.android.limbo.main.QemuVersions;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -40,7 +41,7 @@ import java.util.Observer;
 public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatabase, Observer {
     private static final String TAG = "MachineOpenHelper";
 
-    private static final int DATABASE_VERSION = 20;
+    private static final int DATABASE_VERSION = 21;
     private static final String DATABASE_NAME = "LIMBO";
     private static final String MACHINE_TABLE_NAME = "machines";
 
@@ -62,7 +63,8 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
             + MachineProperty.CDROM2_INTERFACE.name() + " TEXT, "
             + MachineProperty.USB_CONTROLLER.name() + " TEXT, "
             + MachineProperty.VGA_MEMORY.name() + " INTEGER, "
-            + MachineProperty.MICROPHONE.name() + " INTEGER "
+            + MachineProperty.MICROPHONE.name() + " INTEGER, "
+            + MachineProperty.KEYBOARD_DEVICE.name() + " TEXT "
             + ");";
 
     private static MachineOpenHelper sInstance;
@@ -183,6 +185,10 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
         if (newVersion >= 20 && oldVersion <= 19) {
             db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.MICROPHONE + " INTEGER;");
         }
+
+        if (newVersion >= 21 && oldVersion <= 20) {
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.KEYBOARD_DEVICE + " TEXT;");
+        }
     }
 
     public synchronized int insertMachine(Machine machine) {
@@ -235,6 +241,7 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
         stateValues.put(MachineProperty.UI.name(), machine.getEnableVNC() == 1 ? "VNC" : "SDL");
         stateValues.put(MachineProperty.MOUSE.name(), machine.getMouse());
         stateValues.put(MachineProperty.KEYBOARD.name(), machine.getKeyboard());
+        stateValues.put(MachineProperty.KEYBOARD_DEVICE.name(), machine.getKeyboardDevice());
         stateValues.put(MachineProperty.ENABLE_MTTCG.name(), machine.getEnableMTTCG());
         stateValues.put(MachineProperty.ENABLE_KVM.name(), machine.getEnableKVM());
 
@@ -299,7 +306,7 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 + MachineProperty.HDA_INTERFACE + ", " + MachineProperty.HDB_INTERFACE + ", " + MachineProperty.HDC_INTERFACE + ", " + MachineProperty.HDD_INTERFACE + ", "
                 + MachineProperty.CDROM_INTERFACE + ", " + MachineProperty.BIOS + ", "
                 + MachineProperty.CDROM2 + ", " + MachineProperty.CDROM2_INTERFACE + ", " + MachineProperty.USB_CONTROLLER + ", "
-                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + " "
+                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + ", " + MachineProperty.KEYBOARD_DEVICE + " "
                 + " from " + MACHINE_TABLE_NAME
                 + " where " + MachineProperty.STATUS + " in ( " + Config.STATUS_CREATED + " , " + Config.STATUS_PAUSED + " "
                 + " ) " + " and " + MachineProperty.MACHINE_NAME + "=\"" + machine + "\"" + ";";
@@ -382,6 +389,9 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 myMachine.setUsbController(usbController);
             myMachine.setVgaMemory(cur.getInt(49));
             myMachine.setMicrophone(cur.getInt(50) != 0);
+            String keyboardDevice = cur.getString(51);
+            if (keyboardDevice != null && !keyboardDevice.isEmpty())
+                myMachine.setKeyboardDevice(keyboardDevice);
         }
         cur.close();
 
@@ -394,12 +404,17 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 + Config.STATUS_PAUSED + " " + " ) order by 1; ";
 
         ArrayList<String> arrStr = new ArrayList<>();
+        boolean legacy = QemuVersions.isLegacy();
         Cursor cur = db.rawQuery(qry, null);
         cur.moveToFirst();
         while (!cur.isAfterLast()) {
             String machinename = cur.getString(0);
             cur.moveToNext();
-            arrStr.add(machinename);
+            // Only show the machines that belong to the selected runtime.
+            // Names without a suffix predate the feature and are 11.1.1.
+            boolean is291 = machinename != null && machinename.endsWith(Config.QEMU_SUFFIX_29);
+            if (is291 == legacy)
+                arrStr.add(machinename);
         }
         cur.close();
 

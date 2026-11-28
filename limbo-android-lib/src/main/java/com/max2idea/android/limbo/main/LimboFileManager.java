@@ -54,6 +54,7 @@ import com.max2idea.android.limbo.dialog.DialogUtils;
 import com.max2idea.android.limbo.files.FileUtils;
 import com.max2idea.android.limbo.machine.Machine.FileType;
 import com.max2idea.android.limbo.toast.ToastUtils;
+import com.max2idea.android.limbo.ui.Motion;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -256,6 +257,14 @@ public class LimboFileManager extends ListActivity {
         super.onCreate(icicle);
 
         setContentView(R.layout.directory_list);
+        // 逐行入场是从 XML 的 android:layoutAnimation 挂上去的，摘掉就回到
+        // 原来“整页一次性画出来”的样子
+        if (!Motion.isEnabled()) {
+            View list = findViewById(android.R.id.list);
+            if (list instanceof ListView) {
+                ((ListView) list).setLayoutAnimation(null);
+            }
+        }
         select = findViewById(R.id.select_button);
         select.setOnClickListener(new View.OnClickListener() {
             public void onClick(View arg0) {
@@ -383,7 +392,7 @@ public class LimboFileManager extends ListActivity {
                 currdir = file;
                 File[] files = file.listFiles();
                 if (files != null) {
-                    currentDir.setText(file.getPath());
+                    Motion.swapText(currentDir, file.getPath());
                     fill(files);
                 } else {
                     new AlertDialog.Builder(this).setTitle(R.string.AccessDenied).setMessage(R.string.CannotListDirectory).show();
@@ -407,7 +416,7 @@ public class LimboFileManager extends ListActivity {
             File[] children = parent.listFiles();
             if (children != null) {
                 currdir = parent;
-                currentDir.setText(currdir.getPath());
+                Motion.swapText(currentDir, currdir.getPath());
                 fill(children);
                 return;
             }
@@ -415,7 +424,7 @@ public class LimboFileManager extends ListActivity {
         }
 
         if (currdir.getPath().equalsIgnoreCase("/")) {
-            currentDir.setText(currdir.getPath());
+            Motion.swapText(currentDir, currdir.getPath());
             fill(currdir.listFiles());
         } else {
             ToastUtils.toastShort(this, getString(R.string.AccessDeniedCannotRetrieveDirectory));

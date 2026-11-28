@@ -34,9 +34,12 @@ import com.max2idea.android.limbo.machine.Dispatcher;
 import com.max2idea.android.limbo.machine.FavOpenHelper;
 import com.max2idea.android.limbo.machine.MachineOpenHelper;
 import com.max2idea.android.limbo.toast.ToastUtils;
+import com.max2idea.android.limbo.ui.Motion;
 
 import java.io.File;
+import java.io.FileWriter;
 import java.io.IOException;
+import java.io.PrintWriter;
 
 /**
  * We use the application context for the initiliazation of some of the Storage and
@@ -176,6 +179,16 @@ public class LimboApplication extends Application {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+        /* 动效总闸：必须在任何 Activity 起来之前定下来，所以放在最前面。
+         * 设置里一改就重启（Relaunch），运行期间两套行为不会混在一起。 */
+        Motion.setEnabled(!LimboSettingsManager.getReduceAnimations(this));
+        /* Start collecting before anything can fail. A runtime switch that dies
+         * in onCreate used to leave nothing at all: the collector had not been
+         * started yet, so neither the QEMU lines nor a native tombstone reached
+         * the log file, and the previous session's file was the only clue left. */
+        Logger.setupLogFile("/" + Config.destLogFilename);
+        installCrashHandler();
+        FileUtils.startLogging();
         try {
             Class.forName("android.os.AsyncTask");
         } catch (Throwable ignore) {
@@ -184,9 +197,33 @@ public class LimboApplication extends Application {
         MachineOpenHelper.initialize(this);
         FavOpenHelper.initialize(this);
         setupFolders();
-        /* Nothing ever called this, so Config.logFilePath stayed null and both
-         * the logcat collector and View Log had nowhere to read or write. */
-        Logger.setupLogFile("/" + Config.destLogFilename);
+    }
+
+    /** Writes an uncaught Java exception to cache/crash.txt together with the
+     *  runtime that was selected, so a failed 2.9.1 switch can be diagnosed. */
+    private void installCrashHandler() {
+        final Thread.UncaughtExceptionHandler previous =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread thread, Throwable error) {
+                try {
+                    File out = new File(getCacheDir(), "crash.txt");
+                    PrintWriter writer = new PrintWriter(new FileWriter(out, false));
+                    writer.println("time: " + new java.util.Date());
+                    writer.println("qemu runtime: " + QemuVersions.current()
+                            + " (legacy=" + QemuVersions.isLegacy() + ")");
+                    writer.println("thread: " + thread.getName());
+                    error.printStackTrace(writer);
+                    writer.flush();
+                    writer.close();
+                } catch (Throwable ignored) {
+                    // never mask the original crash
+                }
+                if (previous != null)
+                    previous.uncaughtException(thread, error);
+            }
+        });
     }
 
     private void setupFolders() {

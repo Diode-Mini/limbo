@@ -227,6 +227,9 @@ public class Dispatcher implements ViewListener {
             case KEYBOARD:
                 getMachine().setKeyboard(convertString(property, value));
                 break;
+            case KEYBOARD_DEVICE:
+                getMachine().setKeyboardDevice(convertString(property, value));
+                break;
             case MACHINETYPE:
                 getMachine().setMachineType(convertString(property, value));
                 break;

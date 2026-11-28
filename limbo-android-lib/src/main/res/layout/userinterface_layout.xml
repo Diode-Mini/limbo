@@ -5,6 +5,7 @@
     android:layout_width="fill_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/border"
+    android:layout_marginBottom="12dp"
     android:gravity="center|center_vertical"
     android:orientation="vertical"
     android:padding="15dp"
@@ -14,13 +15,14 @@
     <LinearLayout
         android:id="@+id/userinterfaceheaderl"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
 
+        android:gravity="center_vertical"
         >
 
         <ImageView
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:src="@drawable/ui" />
 
         <TextView
@@ -31,7 +33,7 @@
             android:gravity="center_horizontal"
             android:padding="10dp"
             android:text="@string/tab_ui"
-            android:textSize="20sp"
+            android:textSize="18sp"
             android:textStyle="bold" />
 
 
@@ -79,7 +81,7 @@
                 android:text="@string/display"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/uival"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
@@ -114,8 +116,43 @@
                 android:text="@string/keyboard"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/keyboardval"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:gravity="right"
+                android:singleLine="true"
+                android:text=""
+                android:textSize="15sp" />
+        </LinearLayout>
+
+
+        <LinearLayout
+            android:id="@+id/keyboarddevice"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:paddingRight="5dp"
+                android:src="@drawable/keyboard" />
+
+            <TextView
+                android:id="@+id/keyboarddevicestr"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="right|center_vertical"
+                android:gravity="right|center_vertical"
+                android:text="@string/keyboardDevice"
+                android:textSize="15sp" />
+
+            <com.max2idea.android.limbo.ui.MotionSpinner
+                android:id="@+id/keyboarddeviceval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
@@ -150,7 +187,7 @@
                 android:text="@string/Mouse"
                 android:textSize="15sp" />
 
-            <Spinner
+            <com.max2idea.android.limbo.ui.MotionSpinner
                 android:id="@+id/mouseval"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"

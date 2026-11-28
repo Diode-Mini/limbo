@@ -143,6 +143,10 @@
     <string name="paused">已暂停</string>
     <string name="orientation">屏幕方向</string>
     <string name="keyboard">键盘</string>
+    <string name="keyboardDevice">键盘设备</string>
+    <string name="qemuVersion">QEMU 版本</string>
+    <string name="qemuVersionNeedStop">请先关闭虚拟机再切换 QEMU 版本。</string>
+    <string name="SaveVMLegacyUnsupported">QEMU 2.9.1 不支持保存虚拟机状态，切换到 11.1.1 后可使用该功能。</string>
     <string name="toolbarOn">工具栏已显示</string>
     <string name="mouse">鼠标</string>
     <string name="fullscreen">全屏</string>
@@ -458,6 +462,12 @@
     <string name="cat_fixes">修复</string>
     <string name="cat_screen_immersion">屏幕沉浸</string>
     <string name="cat_updates">更新</string>
+    <string name="cat_motion">动画</string>
+
+    <!-- 动画降级开关 -->
+    <string name="reduceAnimations">移除动画</string>
+    <string name="reduceAnimationsSummary">关闭界面过渡动画。性能较弱的设备上更流畅；修改后会重启 Limbo。</string>
+    <string name="motionNeedsStoppedVM">请先停止虚拟机再修改此设置</string>
 
 
     <!-- Main screen summaries -->

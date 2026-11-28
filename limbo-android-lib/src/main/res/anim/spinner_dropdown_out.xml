@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  下拉弹窗的退场。比入场快得多：人眼对“出现”的容错比对“消失”高，
+  反过来会显得拖泥带水。窗口动画播完 WMS 才真正移除窗口，
+  所以这里不必担心 animator 和 dismiss 抢时序。
+-->
+<set xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <alpha
+        android:duration="140"
+        android:fromAlpha="1.0"
+        android:interpolator="@android:interpolator/fast_out_linear_in"
+        android:toAlpha="0.0" />
+
+    <scale
+        android:duration="160"
+        android:fromXScale="1.0"
+        android:fromYScale="1.0"
+        android:interpolator="@android:interpolator/fast_out_linear_in"
+        android:pivotX="50%"
+        android:pivotY="0%"
+        android:toXScale="0.98"
+        android:toYScale="0.9" />
+
+</set>
