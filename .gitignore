@@ -75,3 +75,9 @@ gitsync.sh
 !/gradlew
 !/gradlew.bat
 !/gradle/wrapper/gradle-wrapper.jar
+
+# Upstream release archives fetched by build-qemu.sh / fetch-deps.sh.
+# They are inputs, not sources: the patches and the scripts are what this
+# repository adds to them, and GitHub rejects the 135 MB QEMU 11.1.3 archive.
+/limbo-android-lib/src/main/jni/downloads/*.tar.xz
+/limbo-android-lib/src/main/jni/downloads/*.tar.gz
