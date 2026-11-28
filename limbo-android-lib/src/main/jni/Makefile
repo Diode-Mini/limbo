@@ -25,7 +25,10 @@ LIMBO_PRJ_ROOT=../../../..
 LIMBO_APP_X86=$(LIMBO_PRJ_ROOT)/limbo-android-x86/src/main
 DEPS_PREFIX=$(LIMBO_JNI_ROOT)/deps-prefix
 MESON_CROSS_FILE=$(LIMBO_JNI_ROOT)/android-config/meson-cross-android-arm64.ini
-MESON_ENV=PKG_CONFIG_PATH=$(DEPS_PREFIX)/lib/pkgconfig PKG_CONFIG_LIBDIR=$(DEPS_PREFIX)/lib/pkgconfig
+# meson takes the compilers in the cross file by name and finds them on PATH, so
+# the NDK's bin directory has to come first. NDK_BIN is resolved further down,
+# but this is a recursively expanded variable, so the order does not matter.
+MESON_ENV=PATH=$(NDK_BIN):$$PATH PKG_CONFIG_PATH=$(DEPS_PREFIX)/lib/pkgconfig PKG_CONFIG_LIBDIR=$(DEPS_PREFIX)/lib/pkgconfig
 # Resolved by the same code that build-qemu.sh uses, so a checkout without any
 # machine-specific setup in android-limbo-config.mak still finds the NDK.
 NDK_BIN=$(shell sh $(LIMBO_JNI_ROOT)/build-qemu.sh --print-ndk-bin 2>/dev/null)
