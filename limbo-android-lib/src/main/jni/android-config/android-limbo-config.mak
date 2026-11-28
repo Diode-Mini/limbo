@@ -5,8 +5,14 @@
 # Last version with gcc support is 14b 
 #NDK_ROOT = /home/dev/tools/ndk/android-ndk-r14b
 #USE_GCC?=true
-# Or use r23 with clang 
-NDK_ROOT ?= /root/android-sdk/ndk/28.2.13676358
+# Or use a current NDK with clang
+#
+# NDK_ROOT is resolved automatically: the environment wins, then
+# local.properties (ndk.dir, else sdk.dir/ndk/*), then the usual SDK locations.
+# Only set it here to pin one NDK for this checkout; prefer exporting NDK_ROOT
+# so the value never ends up in the published tree.
+_LIMBO_JNI_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+NDK_ROOT ?= $(shell sh $(_LIMBO_JNI_DIR)/build-qemu.sh --print-ndk 2>/dev/null)
 USE_GCC?=false
 
 ### the ndk api should be the same as the minSdkVersion in your AndroidManifest.xml 

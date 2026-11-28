@@ -1,0 +1,64 @@
+diff --git a/Makefile.target b/Makefile.target
+index 4fa1ba07..b87f791e 100644
+--- a/Makefile.target
++++ b/Makefile.target
+@@ -204,9 +204,13 @@ $(QEMU_PROG_BUILD): config-devices.mak
+ COMMON_LDADDS = $(trace-obj-y) ../libqemuutil.a ../libqemustub.a
+ 
+ # build either PROG or PROGW
+-#$(QEMU_PROG_BUILD): $(all-obj-y) $(COMMON_LDADDS)
+-#	$(call LINK, $(filter-out %.mak, $^))
+-include ../../android-qemu-build.mak
++$(QEMU_PROG_BUILD): $(all-obj-y) $(COMMON_LDADDS)
++	$(call LINK, $(filter-out %.mak, $^))
++# The upstream patch replaces the recipe above with an include of Limbo's
++# ndk-build fragment, which only exists for the Android.mk build. This tree is
++# built with the regular configure/make flow plus -shared, so keep the original
++# rule: it produces the shared object directly.
++# include ../../android-qemu-build.mak
+ 
+ ifdef CONFIG_DARWIN
+ 	$(call quiet-command,Rez -append $(SRC_PATH)/pc-bios/qemu.rsrc -o $@,"REZ","$(TARGET_DIR)$@")
+diff --git a/configure b/configure
+index d2e6cbe4..7e0449df 100755
+--- a/configure
++++ b/configure
+@@ -3084,7 +3084,7 @@ if test "$mingw32" = yes; then
+ else
+     glib_req_ver=2.22
+ fi
+-#glib_modules=gthread-2.0
++glib_modules="glib-2.0 gobject-2.0 gthread-2.0"
+ if test "$modules" = yes; then
+     glib_modules="$glib_modules gmodule-2.0"
+ fi
+diff --git a/disas/arm-a64.cc b/disas/arm-a64.cc
+index 9280950c..e56f8768 100644
+--- a/disas/arm-a64.cc
++++ b/disas/arm-a64.cc
+@@ -17,8 +17,9 @@
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
+-extern "C" {
+ #include "qemu/osdep.h"
++
++extern "C" {
+ #include "disas/bfd.h"
+ }
+ 
+diff --git a/ui/sdl2-2d.c b/ui/sdl2-2d.c
+index 31ea5d3f..08c765ec 100644
+--- a/ui/sdl2-2d.c
++++ b/ui/sdl2-2d.c
+@@ -30,6 +30,10 @@
+ #include "ui/sdl2.h"
+ #include "sysemu/sysemu.h"
+ 
++#ifdef __LIMBO__
++#include "limbo_compat_qemu.h"
++#endif
++
+ void sdl2_2d_update(DisplayChangeListener *dcl,
+                     int x, int y, int w, int h)
+ {
