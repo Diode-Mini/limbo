@@ -1,13 +1,47 @@
-# Limbo Emulator (QEMU) for Android
-#
-# For APK Downloads, Guides, and Help visit:
-# https://virtualmachinery.weebly.com
+# Limbo Arc
 
-Limbo is a QEMU-based emulator for Android supports emulation for these architectures:
-	x86/x86_64
-	ARM/ARM64
-	PowerPC/PowerPC64
-	Sparc
+A QEMU-based virtual machine for Android — a focused fork of
+[limboemu/limbo](https://github.com/limboemu/limbo).
 
-For developers read file README.developers for instructions on how to compile on your own
-	and other useful information.
+This tree builds **one app for one job**: x86/x86_64 guests on arm64 devices.
+The other guest architectures Limbo supports (ARM, PowerPC, SPARC) live in
+upstream and are not built here.
+
+| Module | Contents |
+|---|---|
+| `limbo-android-lib` | UI, VM lifecycle, JNI glue, QEMU patches |
+| `limbo-android-x86` | the application, `com.limbo.emu.main.arc` |
+
+The UI is Material 3 with a motion system that has exactly one off switch —
+*Settings → Animations → Remove animations* — for devices where the transitions
+cost more than they give. Toggling it restarts the app, the same way switching
+QEMU versions does.
+
+## Building
+
+Requirements and the full procedure are in [README.developers](README.developers).
+The short version:
+
+```sh
+cd limbo-android-lib/src/main/jni
+./fetch-deps.sh          # glib, pixman, libffi, SDL2
+make deps                # build them into deps-prefix/
+./build-qemu.sh 11.1.3   # libqemu-system-x86_64.so
+./build-qemu.sh qemu-img # libqemuimg.so
+cd ../../..
+./gradlew :limbo-android-x86:assembleDebug
+```
+
+You need the Android SDK, an NDK r27 or newer (the shipped libraries were built
+with r28.2.13676358), and python2.7 only if you also build the legacy 2.9.1
+backend. Neither the NDK path nor any other machine-specific setting is written
+into the scripts: `NDK_ROOT` is discovered or exported, never hard-coded.
+
+## License
+
+GNU GPL v2 or later — see [COPYING](COPYING). All icons under `res/` come from
+the GNOME project (GPL v2).
+
+Every binary this project publishes is built from this repository alone.
+[SOURCE.md](SOURCE.md) lists each bundled component, its exact version, and the
+command that rebuilds it.

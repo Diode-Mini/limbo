@@ -13,16 +13,21 @@ https://github.com/limboemu/limbo
 
 2. Requirements:
 
-    Android SDK
-    Android NDK: r14b/gcc or r23b/clang
-    Android Studio (3.1.1 preferred)
-    Android device with Android OS 8.0 (Oreo) and above
-    Linux Desktop pc (Ubuntu preferred)
-    Make sure you have the following packages installed, if not run:
-    sudo apt-get install make autoconf automake git python binutils 
-    sudo apt-get install libtool-bin pkg-config flex bison gettext texinfo rsync
-    For development you can use your own editors Geany is highly
-	recommended for editing the native code
+    Android SDK (platform 29 or newer) and build-tools
+    Android NDK r27 or newer (the shipped libraries were built with
+        r28.2.13676358)
+    Android Studio, or just the Gradle wrapper for command-line builds
+    Android device with Android OS 9.0 (Pie) and above
+    Linux or macOS build host (current NDKs no longer support Windows)
+    Build tools for the native dependencies:
+    sudo apt-get install make git python3 pkg-config flex bison \
+        gettext texinfo rsync ninja-build meson
+    (on macOS the same come from Homebrew: meson ninja autoconf automake
+        libtool pkg-config gettext)
+    python2.7 is needed only for the legacy QEMU 2.9.1 backend, whose
+        scripts/qapi are written for python2.
+    For development you can use your own editor; Geany is a good fit for the
+    native code.
 
 ===============================================================================
 
@@ -41,83 +46,57 @@ https://github.com/limboemu/limbo
     For more information see the Building section.
     	
 
-5. Get and Compile external libraries
+5. Get the external sources
 
     #Make sure you're under the jni directory
     cd ./limbo-android-lib/src/main/jni
-    
-    # Now download the source code for the external libraries and unzip them under the jni directory
-    #Note: if some of these file links don't download with wget use your browser to download them
 
-    ##### Get QEMU
-    # download link:  http://download.qemu-project.org/qemu-x.x.x.tar.xz 
-    # Current versions supported by limbo: 5.1.0 and 2.9.1
-    # example for version 5.1.0:
-    wget http://download.qemu-project.org/qemu-5.1.0.tar.xz -P /tmp/
-    tar -xJf /tmp/qemu-5.1.0.tar.xz
-    mv qemu-5.1.0 qemu
-    # For QEMU version 2.9.1:
-    wget http://download.qemu-project.org/qemu-2.9.1.tar.xz -P /tmp/
-    tar -xJf /tmp/qemu-2.9.1.tar.xz
-    mv qemu-2.9.1 qemu
+    # glib, pixman, libffi and SDL2 are not tracked in git. This script
+    # downloads the release archives into downloads/ and extracts them:
+    ./fetch-deps.sh
 
-    ##### GET glib
-    wget https://ftp.gnome.org/pub/GNOME/sources/glib/2.56/glib-2.56.1.tar.xz -P /tmp/
-    tar -xJf /tmp/glib-2.56.1.tar.xz
-    mv glib-2.56.1 glib
+    # QEMU is fetched by build-qemu.sh on first use (see section 6). Everything
+    # else the build needs -- pcre2, libslirp, libepoxy, zlib -- is already in
+    # the tree.
 
-    ##### GET libffi
-    wget https://sourceware.org/pub/libffi/libffi-3.3.tar.gz -P /tmp/
-    tar -xzf /tmp/libffi-3.3.tar.gz
-    mv libffi-3.3 libffi
-
-    ##### GET pixman
-    wget https://www.cairographics.org/releases/pixman-0.40.0.tar.gz -P /tmp/
-    tar -xzf /tmp/pixman-0.40.0.tar.gz
-    mv pixman-0.40.0 pixman
-
-    ##### GET SDL2
-    wget https://www.libsdl.org/release/SDL2-2.0.8.tar.gz -P /tmp/
-    tar -xzf /tmp/SDL2-2.0.8.tar.gz
-    mv SDL2-2.0.8 SDL2
-
-    Now you should have this directory structure:
+    You should then have this directory structure:
     jni/
         android-config/
         compat/
-        glib/
-        libffi/
+        glib/                  <- fetch-deps.sh
+        libffi/                <- fetch-deps.sh
         limbo/
         patches/
-        pixman/
-        qemu/
-        SDL2/
+        pixman/                <- fetch-deps.sh
+        qemu/                  <- build-qemu.sh 11.1.3 (git-ignored)
+        SDL2/                  <- fetch-deps.sh
 
 ===============================================================================
 
 6. Apply patches
 
-    ### Apply patch for QEMU:
-    # example for 5.1.0:
-    cd ./limbo-android-lib/src/main/jni/qemu/
-    patch -p1 < ../patches/qemu-5.1.0.patch
-    # for 2.9.1:
-    patch -p1 < ../patches/qemu-2.9.1.patch
+    # Only QEMU needs patching. build-qemu.sh does fetch + extract + patch for
+    # both backends, so there is nothing to apply by hand:
+    ./build-qemu.sh 11.1.3 --fetch    # download, extract, apply the patch
+    ./build-qemu.sh 2.9.1  --fetch    # same for the legacy backend
 
-    ### Apply glib patch for Limbo:
-    cd ./limbo-android-lib/src/main/jni/glib/
-    patch -p1 < ../patches/glib-2.56.1.patch
+    # Never edit jni/qemu by hand. That tree is git-ignored, so hand edits are
+    # invisible to everyone else and the published binary stops being
+    # reproducible from the published sources. Change the patch instead:
+    # extract a clean tarball, edit it, and regenerate with
+    cd ./limbo-android-lib/src/main/jni
+    diff -ru --no-dereference /tmp/qemu-11.1.3 . | grep -v '^Only in' \
+        > ../patches/qemu-11.1.3-limbo-arc.patch
 
-    ### Apply SDL2 patch for Limbo:
-    cd ./limbo-android-lib/src/main/jni/SDL2/
-    patch -p1 < ../patches/sdl2-2.0.8.patch
-
-    ### Other QEMU versions:
-    # If you want to redistribute Limbo build with other QEMU versions, create your own patch like this:
-    cd /limbo-android-lib/src/main/jni/qemu/
-    diff -ru --no-dereference /tmp/qemu-x.x.x . | grep -v '^Only in' > ../patches/qemu-x.x.x.patch
-    Don't forget to create your android-qemu-config-x.x.x.mak file
-      and include it in android-qemu-config.mak
+    # patches/ keeps three files that no longer apply to anything this tree
+    # builds. They are history, not build inputs:
+    #   qemu-5.1.0.patch    the 5.1.0 backend was dropped (11.1.3 + 2.9.1 now)
+    #   glib-2.56.1.patch   glib is a meson build since 2.80 and has no
+    #                       configure.ac; the check it disabled no longer exists
+    #                       in bionic's pthread.h either
+    #   sdl2-2.0.8.patch    SDL is stock 2.32.10. Limbo's audio/mouse/screen
+    #                       additions live in compat/sdl-addons/ and
+    #                       compat/sdl-extensions/ as normal source files
 
 ===============================================================================
 
@@ -126,13 +105,15 @@ https://github.com/limboemu/limbo
     a. To build the native part of the app make sure you're under the jni directory:
         cd limbo-android-lib/src/main/jni
         
-    Make sure you update file android-limbo-config.mak with the NDK folder to your installation folder
-    keep in mind the last NDK version  that supported gcc was r14b. The alternative is to use clang 
-    with ndk version r23. For example: 
-    NDK_ROOT = /home/dev/tools/ndk/android-ndk-r14b
+    The NDK is located automatically: NDK_ROOT from the environment wins, then
+    local.properties (ndk.dir, else sdk.dir/ndk/*), then the usual SDK paths.
+    To pin one for this checkout:
+        export NDK_ROOT=$HOME/Android/Sdk/ndk/28.2.13676358
+    ./build-qemu.sh --print-ndk prints the one that will be used.
 
-    The rest of the configuration is for specifying the right QEMU version: USE_QEMU_VERSION
-    the host architecture (android device): BUILD_HOST
+    The remaining settings below apply to the ndk-build path only -- QEMU
+    itself is built by build-qemu.sh (section 6), which takes its own flags:
+    USE_QEMU_VERSION, the host architecture (android device): BUILD_HOST
     and the emulator guest architecture: BUILD_GUEST
     
     b. From Android Studio import BOTH the Android library limbo-android-lib AND the module for the guest
@@ -203,9 +184,9 @@ https://github.com/limboemu/limbo
             export BUILD_GUEST=x86_64-softmmu,aarch64-softmmu
             make limbo
 
-		8) To build limbo for older devices with gcc set the following options:
-			export NDK_ROOT=/home/dev/tools/ndk/android-ndk-r14b
-			export USE_GCC=true
+		8) To build for 32-bit ARM devices, use the legacy backend. gcc support
+		   ended with NDK r14b and that NDK is long gone; clang still targets
+		   armeabi-v7a fine, so no USE_GCC is needed:
 			export BUILD_HOST=armeabi-v7a
 			export BUILD_GUEST=x86_64-softmmu
 			export USE_QEMU_VERSION=2.9.1
@@ -290,7 +271,8 @@ https://github.com/limboemu/limbo
 
     b. Similarly for LIMBO functionality code changes are tagged with __LIMBO__
 
-    c. Important Configuration files (You'll need to update this with the NDK path before compiling):
+    c. Important configuration file (the NDK path no longer has to be written
+       into it -- see section 7):
         limbo-android-lib/src/main/jni/android-config/android-limbo-config.mak
 
     d. Advanced QEMU config files:
@@ -329,11 +311,11 @@ https://github.com/limboemu/limbo
     f. Have fun!
 
 ===============================================================================
-10. Changelog
+11. Changelog
 See limbo-android-lib/src/main/assets/CHANGELOG for release notes
 
 ===============================================================================
-11. License
+12. License
 
 Limbo PC Emulator is released under GPL v2 License.
 All icons under /res are from Gnome Project (GPL v2 License)
