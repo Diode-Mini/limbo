@@ -24,6 +24,10 @@ Limbo is GPLv2-or-later, so the complete source of every binary in this APK
 
 QEMU 2.9.1: https://www.qemu.org      (legacy backend, libqemu291-system-x86_64.so)
 QEMU 11.1.3: https://www.qemu.org     (default backend, libqemu-system-x86_64.so)
+QEMU VMVGA 3D device: https://github.com/qemus/qemu-vmvga
+    (the vmvga display adapter, built into libqemu-system-x86_64.so;
+     GPL-2.0-or-later; rebased onto QEMU 11.1.3 as
+     patches/qemu-11.1.3-vmvga.patch in the Limbo source tree)
 
   # From qemu/LICENSE
 

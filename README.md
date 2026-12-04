@@ -42,6 +42,13 @@ into the scripts: `NDK_ROOT` is discovered or exported, never hard-coded.
 GNU GPL v2 or later — see [COPYING](COPYING). All icons under `res/` come from
 the GNOME project (GPL v2).
 
+The `vmvga` 3D display device is from
+[qemus/qemu-vmvga](https://github.com/qemus/qemu-vmvga) (GPL-2.0-or-later),
+rebased onto QEMU 11.1.3 in
+[`patches/qemu-11.1.3-vmvga.patch`](limbo-android-lib/src/main/jni/patches/qemu-11.1.3-vmvga.patch).
+The generated files keep their upstream header:
+`Copyright (c) 2026 QEMU VMVGA (https://github.com/qemus/qemu-vmvga)`.
+
 Every binary this project publishes is built from this repository alone.
 [SOURCE.md](SOURCE.md) lists each bundled component, its exact version, and the
 command that rebuilds it.
