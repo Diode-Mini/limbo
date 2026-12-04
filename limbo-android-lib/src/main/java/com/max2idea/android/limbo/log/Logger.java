@@ -156,45 +156,38 @@ public class Logger {
         alertDialog.show();
     }
 
-    /** Read only the tail of the log: a VM left running for hours can produce
-     *  a file far too large to load into a StringBuilder. */
-    private static String readLogTail(java.io.File file, int maxBytes) {
-        if (file == null || !file.exists())
-            return "";
-        java.io.RandomAccessFile raf = null;
-        try {
-            raf = new java.io.RandomAccessFile(file, "r");
-            long len = raf.length();
-            long start = Math.max(0, len - maxBytes);
-            raf.seek(start);
-            byte[] buf = new byte[(int) (len - start)];
-            raf.readFully(buf);
-            String text = new String(buf, "UTF-8");
-            if (start > 0) {
-                int nl = text.indexOf('\n');
-                if (nl >= 0)
-                    text = text.substring(nl + 1);
-            }
-            return text;
-        } catch (Exception ex) {
-            Log.w(TAG, "Could not read log tail: " + ex.getMessage());
-            return "";
-        } finally {
-            if (raf != null) {
-                try {
-                    raf.close();
-                } catch (Exception ignored) {
-                }
-            }
-        }
-    }
-
     public static void viewLimboLog(final Activity activity) {
 
         if (Config.logFilePath == null) {
             setupLogFile("/" + Config.destLogFilename);
         }
-        String contents = readLogTail(new File(Config.logFilePath), 256 * 1024);
+
+        /* Last resort: if Application.onCreate never got here, start collecting
+         * now instead of showing last session's file forever.  No-op when the
+         * collector is already running. */
+        FileUtils.startLogging();
+
+        String contents = FileUtils.getFileContents(Config.logFilePath);
+        if (contents.length() > 50 * 1024)
+            contents = contents.substring(0, 25 * 1024) + "\n.....\n"
+                    + contents.substring(contents.length() - 25 * 1024);
+
+        /*
+         * TEMPORARY bring-up diagnostic -- remove once the guest boots.
+         *
+         * Under henge the guest's first serial port is redirected to a file
+         * (VMExecutor.getHengeSerialLogPath) because that is where EDK2 writes
+         * its own diagnostics: a failed ASSERT names the file and line, and
+         * DefaultExceptionHandler prints "Synchronous Exception at 0x%X"
+         * before parking in CpuDeadLoop.  Without it the only symptom is a
+         * frozen pc at 0x5088.
+         */
+        String serial = readTail(new File(new File(
+                LimboApplication.getInstance().getCacheDir(), "limbo"),
+                "henge-serial.log"), 8192);
+        if (serial.length() > 0) {
+            contents = contents + "\n\n===== guest serial (henge) =====\n" + serial;
+        }
 
         final Spannable contentsFormatted = formatAndroidLog(contents);
 
@@ -219,6 +212,41 @@ public class Logger {
                 }
             }
         });
+    }
+
+    /**
+     * TEMPORARY bring-up helper: last {@code maxBytes} of a file, cut at a line
+     * boundary.  A guest that spams its serial port must not make View Log load
+     * a hundred megabytes.
+     */
+    private static String readTail(File file, int maxBytes) {
+        if (file == null || !file.exists() || file.length() == 0)
+            return "";
+        java.io.RandomAccessFile raf = null;
+        try {
+            raf = new java.io.RandomAccessFile(file, "r");
+            long len = raf.length();
+            long start = Math.max(0, len - maxBytes);
+            raf.seek(start);
+            byte[] buf = new byte[(int) (len - start)];
+            raf.readFully(buf);
+            String text = new String(buf, "UTF-8");
+            if (start > 0) {
+                int nl = text.indexOf('\n');
+                if (nl >= 0)
+                    text = text.substring(nl + 1);
+            }
+            return text;
+        } catch (Throwable e) {
+            return "";
+        } finally {
+            if (raf != null) {
+                try {
+                    raf.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     public static void setupLogFile(String filePath) {

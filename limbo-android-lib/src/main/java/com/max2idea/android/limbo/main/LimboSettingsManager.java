@@ -415,6 +415,19 @@ public class LimboSettingsManager extends PreferenceActivity {
         if(Config.enableImmersiveMode)
             addPreferencesFromResource(R.xml.immersive);
         // LIMBO: the "Enable Aaudio" preference has been removed, AAudio is mandatory
+
+        android.preference.Preference driverPref = findPreference("gpuDriver");
+        if (driverPref != null) {
+            driverPref.setOnPreferenceClickListener(
+                    new android.preference.Preference.OnPreferenceClickListener() {
+                        @Override
+                        public boolean onPreferenceClick(android.preference.Preference preference) {
+                            startActivity(new Intent(LimboSettingsManager.this,
+                                    com.max2idea.android.limbo.driver.DriverManagerActivity.class));
+                            return true;
+                        }
+                    });
+        }
     }
 
     public void promptVNCPass(final Activity activity) {
@@ -507,6 +520,40 @@ public class LimboSettingsManager extends PreferenceActivity {
     public static boolean getIgnoreBreakpointInvalidation(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         return prefs.getBoolean("ignoreBreakpointInvalidation", false);
+    }
+
+    /**
+     * 显示后端。
+     *
+     * <p>sdl 是原来的实现，带完整的键盘、鼠标和运行菜单；ldsp 是 Limbo 自己的
+     * EGL/GLES 后端，只负责把画面画到 Surface 上，输入还没接。</p>
+     *
+     * <p>默认 sdl：ldsp 现在只能看不能操作，误选会以为虚拟机坏了。</p>
+     */
+    public static final String DISPLAY_BACKEND_SDL = "sdl";
+    public static final String DISPLAY_BACKEND_LDSP = "ldsp";
+    public static final String KEY_DISPLAY_BACKEND = "displayBackend";
+
+    public static String getDisplayBackend(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        // 上一版把 ldsp 当默认值，可它还没有输入，从那个版本升上来的人会
+        // 看到一个能出画面却点不动的虚拟机。只迁移一次，之后用户自己选的照旧。
+        if (prefs.getInt("displayBackendRev", 0) < 1) {
+            prefs.edit()
+                    .putString(KEY_DISPLAY_BACKEND, DISPLAY_BACKEND_SDL)
+                    .putInt("displayBackendRev", 1)
+                    .commit();
+        }
+        return prefs.getString(KEY_DISPLAY_BACKEND, DISPLAY_BACKEND_SDL);
+    }
+
+    public static void setDisplayBackend(Context context, String backend) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        prefs.edit().putString(KEY_DISPLAY_BACKEND, backend).apply();
+    }
+
+    public static boolean useLimboDisplay(Context context) {
+        return DISPLAY_BACKEND_LDSP.equals(getDisplayBackend(context));
     }
 
 }

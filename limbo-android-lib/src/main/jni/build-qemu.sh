@@ -145,6 +145,16 @@ make_toolchain() {
         printf '#!/bin/sh\nexec %s --target=aarch64-linux-android%s "$@"\n' \
             "$cc" "$API" > "$TOOLCHAIN/aarch64-linux-android-$t"
     done
+    # QEMU is linked with full LTO over the whole tree -- every object, no
+    # exceptions.  ThinLTO and "except this subsystem" both cost speed, and the
+    # shipped binary is fast or it is pointless.
+    #
+    # The bill for that is memory: the aarch64-softmmu link peaks around 7 GB,
+    # so it needs the 8 GiB this container has *to itself*.  A Gradle daemon
+    # left running (2 x ~1.2 GB) is enough to get the linker OOM-killed, which
+    # looks exactly like "full LTO does not fit" but is not.  Build QEMU with
+    # no other JVM around.
+
     # cpp is the preprocessor only
     printf '#!/bin/sh\nexec %s --target=aarch64-linux-android%s -E "$@"\n' \
         "$NDK_BIN/clang" "$API" > "$TOOLCHAIN/aarch64-linux-android-cpp"
@@ -192,6 +202,22 @@ fetch_1113() {
     say "applying patches/qemu-11.1.3-limbo-arc.patch"
     ( cd "$SRC_1113" && patch -p1 --no-backup-if-mismatch \
         < "$PATCHES/qemu-11.1.3-limbo-arc.patch" )
+    # Henge: an ARM64-on-ARM64 accelerator that replaces TCG's interpreter/JIT
+    # loop with its own engine (see the UI switch "Enable Henge").  Applied on
+    # top of the Limbo patch because that is the tree order they were created
+    # and tested against; the hunks apply with offsets, which is expected.
+    for p in "$PATCHES"/henge-000*.patch; do
+        say "applying patches/$(basename "$p")"
+        ( cd "$SRC_1113" && patch -p1 --no-backup-if-mismatch < "$p" ) || \
+            die "henge patch failed: $(basename "$p")"
+    done
+    # VMVGA: the qemus/qemu-vmvga SVGA-II device (full 2D FIFO, SVGA3D behind
+    # libvulkan + dxvk-native at runtime).  Applied last because it adds files
+    # and touches system/vl.c (default_vga) on top of the Limbo layout.
+    say "applying patches/qemu-11.1.3-vmvga.patch"
+    ( cd "$SRC_1113" && patch -p1 --no-backup-if-mismatch \
+        < "$PATCHES/qemu-11.1.3-vmvga.patch" ) || \
+        die "vmvga patch failed"
 }
 
 build_1113() {
@@ -200,8 +226,8 @@ build_1113() {
     fetch_1113
     make_toolchain
     say "configuring qemu-11.1.3 (out-of-tree objdir: qemu/build)"
-    # -O3/-mtune and ThinLTO are part of the shipped binary, keep them in sync
-    # with QEMU_CONFIGURE_FLAGS in the Makefile.
+    # -O3/-mtune and full LTO are part of the shipped binary, keep them in sync
+    # with QEMU_CONFIGURE_FLAGS in the Makefile.  debug=false only drops DWARF.
     ( cd "$SRC_1113" && env \
         -u CC -u CXX -u CPP -u AR -u AS -u LD -u NM -u RANLIB -u STRIP \
         -u OBJCOPY -u CFLAGS -u CPPFLAGS -u LDFLAGS -u CXXFLAGS \
@@ -209,7 +235,8 @@ build_1113() {
         PKG_CONFIG_LIBDIR="$DEPS_PREFIX/lib/pkgconfig" \
         ./configure \
             --cross-prefix="$TOOLCHAIN/aarch64-linux-android-" \
-            --target-list=x86_64-softmmu \
+            --target-list=x86_64-softmmu,aarch64-softmmu \
+            --enable-henge \
             --cpu=aarch64 \
             --disable-pie \
             --enable-sdl \
@@ -230,10 +257,15 @@ build_1113() {
             --disable-guest-agent \
             --extra-cflags="-fPIC -DSDL_MAIN_HANDLED -fno-semantic-interposition -O3 -mtune=cortex-a76 -fno-plt -fomit-frame-pointer" \
             --extra-ldflags="-shared -Wl,-Bsymbolic-functions" )
-    ( cd "$SRC_1113/build" && ./pyvenv/bin/meson configure . -Db_lto=true )
-    say "building qemu-system-x86_64"
-    ninja -C "$SRC_1113/build" -j "$JOBS" qemu-system-x86_64
+    ( cd "$SRC_1113/build" && ./pyvenv/bin/meson configure . -Db_lto=true -Ddebug=false )
+    say "building qemu-system-aarch64 + qemu-system-x86_64"
+    ninja -C "$SRC_1113/build" -j "$JOBS" qemu-system-aarch64 qemu-system-x86_64
+    install_lib "$SRC_1113/build/qemu-system-aarch64" "libqemu-system-aarch64.so"
     install_lib "$SRC_1113/build/qemu-system-x86_64" "libqemu-system-x86_64.so"
+    # The Henge engine is a separate shared object next to the emulator: it is
+    # linked with -whole-archive out of accel/henge so the accelerator core is
+    # one full-LTO module of its own.
+    install_lib "$SRC_1113/build/accel/henge/libqemu-henge.so" "libqemu-henge.so"
 }
 
 # ---------------------------------------------------------------------------

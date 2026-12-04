@@ -243,6 +243,9 @@ public class MachineImporter {
                             case "ENABLE_MTTCG":
                                 mach.setEnableMTTCG(Integer.parseInt(machineAttr[i].replace("\"", "")));
                                 break;
+                            case "ENABLE_HENGE":
+                                mach.setEnableHenge(Integer.parseInt(machineAttr[i].replace("\"", "")));
+                                break;
                             case "ENABLE_KVM":
                                 mach.setEnableKVM(Integer.parseInt(machineAttr[i].replace("\"", "")));
                                 break;

@@ -153,4 +153,23 @@
         <item name="android:windowExitAnimation">@anim/spinner_dropdown_out</item>
     </style>
 
+    <!--
+      底部导航。
+      M3 默认会把导航栏涂成 surfaceContainer，和页面底色几乎一样，三页之间切换时
+      完全看不出边界；这里换成更暗的一层，再补一条 1dp 的顶上描边。
+      未选中态用 onSurfaceVariant 而不是禁用灰，深色主题下才看得清。
+    -->
+    <style name="Widget.Limbo.BottomNav" parent="Widget.Material3.BottomNavigationView">
+        <item name="android:background">@color/md_surface_container_low</item>
+        <item name="itemIconTint">@color/nav_item_tint</item>
+        <item name="itemTextColor">@color/nav_item_tint</item>
+        <item name="itemActiveIndicatorStyle">@style/Widget.Limbo.BottomNav.Indicator</item>
+        <item name="labelVisibilityMode">labeled</item>
+        <item name="elevation">0dp</item>
+    </style>
+
+    <style name="Widget.Limbo.BottomNav.Indicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">@color/md_primary_container</item>
+    </style>
+
 </resources>

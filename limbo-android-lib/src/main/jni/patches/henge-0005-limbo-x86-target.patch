@@ -1,0 +1,98 @@
+--- a/system/meson.build
++++ b/system/meson.build
+@@ -33,6 +33,10 @@
+ endif
+ 
+ system_ss.add(when: seccomp, if_true: files('qemu-seccomp.c'))
++# The Henge accelerator is aarch64-softmmu only, but the state it exposes is
++# read from common code that every emulator links.  Give the other targets the
++# zero-valued definitions instead of an undefined symbol.
++system_ss.add(when: 'CONFIG_HENGE', if_false: files('henge-stub.c'))
+ system_ss.add(when: 'CONFIG_DEVICE_TREE',
+               if_true: [fdt, files('device_tree.c')],
+               if_false: files('device_tree-stub.c'))
+--- a/system/henge-stub.c
++++ b/system/henge-stub.c
+@@ -0,0 +1,82 @@
++/*
++ * Stub definitions for the Henge accelerator's QEMU-side entry points.
++ *
++ * system/physmem.c and ui/ui-hmp-cmds.c are common code: one object file,
++ * linked into every system emulator.  They call into the accelerator on paths
++ * QEMU always takes (a guest RAM write, a monitor command), while the
++ * accelerator itself only exists for aarch64-softmmu -- that is what
++ * CONFIG_HENGE means here (see accelerator_targets in the top-level
++ * meson.build).  Without this file qemu-system-x86_64 fails to link with
++ * --no-undefined on henge_allowed, henge_accel_machine() and friends.
++ *
++ * Compiled only when CONFIG_HENGE is off, so each symbol has exactly one
++ * definition in either binary: the real one from accel/henge there, these
++ * here.  Every value is the "no engine" answer, which is what the callers
++ * would compute anyway -- henge_enabled() reads henge_allowed, and that is
++ * false on these targets, so nothing below is ever called.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "system/memory.h"
++#include "system/henge-accel.h"
++#include "system/henge-engine.h"
++
++bool henge_allowed;
++
++/* Zero unless -accel henge,trace=... */
++unsigned henge_trace;
++
++struct HvMachine *henge_accel_machine(void)
++{
++    return NULL;
++}
++
++uint64_t hv_engine_dma_written_mr(MemoryRegion *mr, uint64_t off, uint64_t len)
++{
++    (void)mr;
++    (void)off;
++    (void)len;
++    return 0;
++}
++
++void hv_engine_dma_written(HvMachine *m, uint64_t pa, uint64_t len)
++{
++    (void)m;
++    (void)pa;
++    (void)len;
++}
++
++int hv_engine_get_irq(HvCpu *cpu, int fiq)
++{
++    (void)cpu;
++    (void)fiq;
++    return -1;
++}
++
++void hv_engine_get_cpu_state(HvCpu *cpu, uint64_t *pc, uint64_t *daif,
++                             uint64_t *el)
++{
++    (void)cpu;
++    if (pc) {
++        *pc = 0;
++    }
++    if (daif) {
++        *daif = 0;
++    }
++    if (el) {
++        *el = 0;
++    }
++}
++
++void henge_irq_report(CPUState *cs, int *irq, int *fiq)
++{
++    (void)cs;
++    if (irq) {
++        *irq = -1;
++    }
++    if (fiq) {
++        *fiq = -1;
++    }
++}

@@ -117,5 +117,35 @@
                 android:singleLine="true"
                 android:textSize="15sp" />
         </LinearLayout>
+
+        <!-- VMware SVGA 3D: same SVGA II device with the 3D engine enabled.
+             SVGA II only exposes the VRAM row; this row appears only for the
+             3D entry and selects the emulated Direct3D level. -->
+        <LinearLayout
+            android:id="@+id/vmvgavgpul"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/vmvgavgpuStr"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:text="@string/label_vmvga_vgpu"
+                android:textSize="15sp" />
+
+            <com.max2idea.android.limbo.ui.MotionSpinner
+                android:id="@+id/vmvgavgpuval"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:gravity="right"
+                android:singleLine="true"
+                android:textSize="15sp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

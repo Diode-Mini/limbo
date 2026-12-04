@@ -62,6 +62,8 @@ public final class Motion {
     /** 卡片逐条入场：单条时长、相邻两条的间隔。 */
     private static final int ENTER_MS = 280;
     private static final int ENTER_STAGGER_MS = 24;
+    /** 底部导航切页。比 ENTER_MS 短：用户已经知道自己要去哪了。 */
+    private static final int PAGE_MS = 200;
 
     /** 展开比收起慢：出现要柔和，消失要利落。 */
     private static final int EXPAND_MS = 280;
@@ -122,6 +124,38 @@ public final class Motion {
                     .setInterpolator(DECELERATE)
                     .start();
         }
+    }
+
+    /**
+     * 底部导航切页：整页从下方 6dp 浮起并淡入。
+     *
+     * <p>比首屏卡片（280ms）短得多——切页是用户主动发起的、有明确目的的动作，
+     * 过渡时间一长就成了等待。方向固定朝上，跟"新内容从下面来"的空间感一致。</p>
+     */
+    public static void pageIn(final View page) {
+        if (!enabled) {
+            return;
+        }
+        final float offset = 6f * page.getResources().getDisplayMetrics().density;
+        page.animate().cancel();
+        page.setAlpha(0f);
+        page.setTranslationY(offset);
+        page.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(PAGE_MS)
+                .setInterpolator(DECELERATE)
+                .start();
+        // 初值是透明的，动画没跑起来整页就是空的，到点直接摆正
+        page.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (page.getAlpha() < 1f) {
+                    page.setAlpha(1f);
+                    page.setTranslationY(0f);
+                }
+            }
+        }, PAGE_MS + 80L);
     }
 
     /** 折叠区的展开/收起，返回展开后的状态。 */

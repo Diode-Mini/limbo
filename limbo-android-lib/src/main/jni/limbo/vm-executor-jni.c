@@ -26,14 +26,30 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <unwind.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <android/log.h>
+#include <android/native_window_jni.h>
 #include "vm-executor-jni.h"
 #include "limbo_compat.h"
+
+/*
+ * limbo_logutils.h is force-included by the build and defines
+ *
+ *     #define TAG __FILENAME1__ ":" STR(__LINE__)
+ *
+ * so every LOGV/LOGE line lands in logcat under a tag like
+ * "vm-executor-jni.c:332" -- one new tag per line number, which makes the JNI
+ * bridge impossible to filter.  This file is the one place the Java side and
+ * QEMU meet; give its lines one stable tag so "adb logcat -s Limbo QEMU"
+ * shows the whole story.
+ */
+#undef TAG
+#define TAG "Limbo"
 
 #define MSG_BUFSIZE 1024
 #define MAX_STRING_LEN 1024
@@ -63,6 +79,13 @@ static int limbo_log_pipe[2] = { -1, -1 };
 static int limbo_log_saved_out = -1;
 static int limbo_log_saved_err = -1;
 static volatile int limbo_log_running = 0;
+
+/*
+ * logcat is the only sink.  There is deliberately no private file: an app may
+ * read the log entries its own uid wrote even without READ_LOGS, and every
+ * line below is written by this process, so "View Log" can simply run
+ * logcat -d and get exactly these lines back (Logger.readLogcat).
+ */
 
 static void limbo_log_emit(const char *line, int len)
 {
@@ -171,7 +194,9 @@ static void limbo_crash_write(const char *s)
     tmp[n] = '\0';
 
     __android_log_write(ANDROID_LOG_ERROR, LIMBO_LOG_TAG, tmp);
-    (void) write(STDERR_FILENO, s, len);
+    /* Nothing goes into the pipe: after a fatal signal this thread's reader
+     * may never run again, whereas logd is a separate process, so the line
+     * written above is the copy that survives the crash. */
 }
 
 struct limbo_bt_ctx {
@@ -252,6 +277,8 @@ static void limbo_log_start(void)
 
     limbo_crash_install();
 
+    /* Anything that failed before this point (a libqemu that will not
+     * dlopen, say) has already gone to logcat through limbo_log_emit(). */
     if (pipe(limbo_log_pipe) != 0) {
         limbo_log_pipe[0] = limbo_log_pipe[1] = -1;
         return;
@@ -320,18 +347,31 @@ static void limbo_log_stop(void)
 static void limbo_log_begin(int argc, char **argv)
 {
     char line[2048];
+    char ts[32] = "unknown time";
+    time_t now = time(NULL);
+    struct tm tmv;
 
     limbo_log_start();
+
+    if (localtime_r(&now, &tmv))
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
+
+    /* One separator per run: logcat still holds the entries of earlier VMs
+     * (the buffer is only trimmed when it fills), so without a marker the
+     * sessions read as one continuous log. */
+    snprintf(line, sizeof(line), "======== limbo: session %s ========", ts);
+    limbo_log_emit(line, (int) strlen(line));
+
     if (!limbo_log_running)
         return;
 
-    /* This line travels through fd 2 exactly like QEMU's own output.  If it
-     * never shows up in View Log, the capture chain itself is broken and
-     * nothing QEMU prints can appear either. */
-    fprintf(stderr, "limbo: log capture ready\n");
-    fflush(stderr);
-
-    limbo_log_emit("limbo: qemu starting", (int) strlen("limbo: qemu starting"));
+    /* Raw write, deliberately not fprintf: limbo_logutils.h is force-included
+     * into this file and redirects fprintf()/printf() straight to logcat, so
+     * fprintf(stderr, ...) would never reach the pipe that this line exists
+     * to test.  QEMU itself does not include that header, so its stderr does
+     * go through fd 2. */
+    (void) write(STDERR_FILENO, "limbo: log capture ready\n",
+                 strlen("limbo: log capture ready\n"));
 
     /* One argument per line, like the old View Log listing. */
     for (int i = 0; i < argc; i++) {
@@ -345,10 +385,19 @@ void * loadLib(const char* lib_filename, const char * lib_path_str) {
 	char res_msg[MAX_STRING_LEN];
 	sprintf(res_msg, "Loading lib: %s", lib_path_str);
 	LOGV("%s", res_msg);
+	limbo_log_emit(res_msg, (int) strlen(res_msg));
 	void *ldhandle = dlopen(lib_filename, RTLD_LAZY);
     if(ldhandle == NULL) {
-        // try with the lib path
-        printf("trying loading with full path: %s\n", lib_path_str);
+        /* The usual cause is a missing dependency of libqemu, and dlerror()
+         * is the only place that says which one.  It used to go to logcat
+         * only, so View Log showed nothing at all for a VM that never
+         * started. */
+        snprintf(res_msg, sizeof(res_msg), "dlopen(%s) failed: %s",
+                 lib_filename, dlerror());
+        limbo_log_emit(res_msg, (int) strlen(res_msg));
+        snprintf(res_msg, sizeof(res_msg), "trying loading with full path: %s",
+                 lib_path_str);
+        limbo_log_emit(res_msg, (int) strlen(res_msg));
         ldhandle = dlopen(lib_path_str, RTLD_LAZY);
     }
 	return ldhandle;
@@ -400,6 +449,118 @@ void set_qemu_var(JNIEnv* env, jobject thiz, const char * var, jint jvalue){
     }
     int * var_ptr = (int *) obj;
     *var_ptr = value_int;
+}
+
+/* ------------------------------------------------------------------------ *
+ * Limbo display backend (ldsp): Surface hand-over.
+ *
+ * The activity owns the Surface, QEMU renders into it with EGL.  Two caches
+ * are needed because either side can come up first: this layer parks the
+ * window until libqemu is loaded, and libqemu parks it again until
+ * "-display ldsp" has initialised its backend.  For the SDL backend the
+ * symbol exists but does nothing, so calling it unconditionally is safe.
+ * ------------------------------------------------------------------------ */
+
+static jobject limbo_display_surface;
+static ANativeWindow *limbo_display_window;
+
+static void limbo_display_apply(void)
+{
+    typedef void (*limbo_set_window_t)(ANativeWindow *);
+    limbo_set_window_t fn;
+
+    if (!handle) {
+        return;
+    }
+    fn = (limbo_set_window_t) dlsym(handle, "limbo_ldsp_set_window");
+    if (fn) {
+        fn(limbo_display_window);
+    }
+}
+
+/*
+ * Called from SurfaceHolder.Callback.  Passing null means the Surface is
+ * gone (activity paused or destroyed) and QEMU must stop drawing.
+ */
+JNIEXPORT void JNICALL
+Java_com_max2idea_android_limbo_jni_VMExecutor_setDisplaySurface(
+        JNIEnv *env, jclass clazz, jobject surface)
+{
+    if (limbo_display_window) {
+        ANativeWindow_release(limbo_display_window);
+        limbo_display_window = NULL;
+    }
+    if (limbo_display_surface) {
+        (*env)->DeleteGlobalRef(env, limbo_display_surface);
+        limbo_display_surface = NULL;
+    }
+
+    if (surface) {
+        limbo_display_surface = (*env)->NewGlobalRef(env, surface);
+        limbo_display_window = ANativeWindow_fromSurface(env, surface);
+    }
+    limbo_display_apply();
+}
+
+/* ------------------------------------------------------------------------ *
+ * Limbo display backend (ldsp): input.
+ *
+ * The SDL backend turns Android keys into SDL events and lets QEMU's SDL
+ * frontend translate them.  With ldsp there is no SDL frontend at all, so
+ * the events go straight into QEMU's input layer instead: the key code is
+ * mapped to a Linux key code inside QEMU and injected on the main loop.
+ *
+ * Both symbols are looked up on every call - a key press costs one dlsym(),
+ * which is nothing next to the round trip into the guest, and it keeps this
+ * layer correct when the library is unloaded and loaded again between VM
+ * runs.
+ * ------------------------------------------------------------------------ */
+
+JNIEXPORT jboolean JNICALL
+Java_com_max2idea_android_limbo_jni_VMExecutor_nativeLdspActive(
+        JNIEnv *env, jclass clazz)
+{
+    typedef bool (*active_t)(void);
+    active_t fn;
+
+    if (!handle) {
+        return JNI_FALSE;
+    }
+    fn = (active_t) dlsym(handle, "limbo_ldsp_active");
+    return (fn && fn()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_max2idea_android_limbo_jni_VMExecutor_nativeLdspKey(
+        JNIEnv *env, jclass clazz, jint keycode, jint down)
+{
+    typedef void (*ldsp_key_t)(int, int);
+    ldsp_key_t fn;
+
+    if (!handle) {
+        return;
+    }
+    fn = (ldsp_key_t) dlsym(handle, "limbo_ldsp_key");
+    if (fn) {
+        fn(keycode, down);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_max2idea_android_limbo_jni_VMExecutor_nativeLdspMouse(
+        JNIEnv *env, jclass clazz, jint button, jint action, jint relative,
+        jint x, jint y)
+{
+    typedef void (*ldsp_mouse_t)(int, int, int, int, int);
+    ldsp_mouse_t fn;
+
+    if (!handle) {
+        return;
+    }
+    fn = (ldsp_mouse_t) dlsym(handle, "limbo_ldsp_mouse");
+    if (fn) {
+        fn(button, action, relative, x, y);
+    }
 }
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *pvt) {
@@ -474,7 +635,7 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
         JNIEnv* env, jobject thiz,
 		jstring storage_dir, jstring base_dir,
 		jstring lib_filename, jstring lib_path,
-		jint sdl_scale_hint, jstring log_path_unused,
+		jint sdl_scale_hint, jstring log_path,
 		jobjectArray params) {
 	int res;
 	char res_msg[MSG_BUFSIZE + 1] = { 0 };
@@ -484,6 +645,8 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
 		LOGV("%s", res_msg);
 		return (*env)->NewStringUTF(env, res_msg);
 	}
+
+(void) log_path;
 
 	LOGV("Processing params");
 
@@ -507,7 +670,7 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
 	//XXX: Do not remove
 	argv[argc] = NULL;
 
-	printf("Starting VM");
+	limbo_log_emit("limbo: starting vm", (int) strlen("limbo: starting vm"));
     started = 1;
 
     //LOAD LIB
@@ -525,8 +688,14 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
 	if (!handle) {
 		sprintf(res_msg, "Error opening lib: %s :%s", lib_path_str, dlerror());
 		LOGV("%s", res_msg);
+		limbo_log_emit(res_msg, (int) strlen(res_msg));
 		return (*env)->NewStringUTF(env, res_msg);
 	}
+
+	/* The activity hands the Surface over in surfaceCreated(), which runs
+	 * before the VM is started, so libqemu is still unmapped at that point
+	 * and limbo_display_apply() had nowhere to send it.  Replay it now. */
+	limbo_display_apply();
 
 	setup_jni(env, thiz, storage_dir, base_dir);
     set_qemu_var(env, thiz, "limbo_sdl_scale_hint", sdl_scale_hint);

@@ -44,7 +44,10 @@
 
 #define STR1(x) #x
 #define STR(x) STR1(x)
-#define TAG __FILENAME1__ ":" STR(__LINE__)
+/* A single tag for every JNI line.  This used to be "file.c:123", which made
+ * every line a different logcat tag -- impossible to filter, and a streaming
+ * "logcat -f ... -s QEMU Limbo" would drop all of it. */
+#define TAG "Limbo"
 
 #ifdef DEBUG_OUTPUT
 

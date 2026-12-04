@@ -68,6 +68,12 @@
             android:title="@string/mouseButtonDelay" />
 
     </PreferenceCategory>
+    <PreferenceCategory android:title="@string/cat_gpu">
+        <Preference
+            android:key="gpuDriver"
+            android:summary="@string/driver_settings_summary"
+            android:title="@string/driver_settings_title" />
+    </PreferenceCategory>
     <PreferenceCategory android:title="@string/cat_motion">
         <CheckBoxPreference
             android:defaultValue="false"

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  底部导航第 1 页：虚拟机。
+  这一页放的是"这台虚拟机是什么、怎么跑"：选择器、运行状态、控制按钮、
+  界面选项、全部虚拟硬件，最后是高级参数。顺序跟改版前一致。
+-->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/scroll_view"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fadeScrollbars="false">
+
+    <LinearLayout
+        android:id="@+id/scroll_content"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:orientation="vertical"
+        android:padding="15dp">
+
+        <include layout="@layout/machine_layout" />
+
+        <include layout="@layout/status_layout" />
+
+        <include layout="@layout/controls_layout" />
+
+        <include layout="@layout/userinterface_layout" />
+
+        <include layout="@layout/board_layout" />
+
+        <include layout="@layout/storage_layout" />
+
+        <include layout="@layout/removable_storage_layout" />
+
+        <include layout="@layout/boot_layout" />
+
+        <include layout="@layout/graphics_layout" />
+
+        <include layout="@layout/audio_layout" />
+
+        <include layout="@layout/network_layout" />
+
+        <include layout="@layout/advanced_layout" />
+
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

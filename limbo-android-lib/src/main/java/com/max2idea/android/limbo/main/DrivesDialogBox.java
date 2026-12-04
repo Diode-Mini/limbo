@@ -53,10 +53,12 @@ public class DrivesDialogBox extends Dialog implements Observer {
 
     private final Machine currMachine;
     public Spinner mCD;
+    public Spinner mCD2;
     public Spinner mFDA;
     public Spinner mSD;
     public Spinner mFDB;
     public LinearLayout mCDLayout;
+    public LinearLayout mCD2Layout;
     public LinearLayout mFDALayout;
     public LinearLayout mFDBLayout;
     public LinearLayout mSDLayout;
@@ -102,6 +104,9 @@ public class DrivesDialogBox extends Dialog implements Observer {
         mCD = (Spinner) findViewById(R.id.cdromimgval);
         mCDLayout = findViewById(R.id.cdromimgl);
 
+        mCD2 = (Spinner) findViewById(R.id.cdrom2imgval);
+        mCD2Layout = findViewById(R.id.cdrom2imgl);
+
         mFDA = (Spinner) findViewById(R.id.floppyimgval);
         mFDALayout = findViewById(R.id.floppyimgl);
 
@@ -115,6 +120,7 @@ public class DrivesDialogBox extends Dialog implements Observer {
 
     private void setupListeners() {
         setupListener(mCD, MachineProperty.CDROM, FileType.CDROM);
+        setupListener(mCD2, MachineProperty.CDROM2, FileType.CDROM2);
         setupListener(mFDA, MachineProperty.FDA, FileType.FDA);
         setupListener(mFDB, MachineProperty.FDB, FileType.FDB);
         setupListener(mSD, MachineProperty.SD, FileType.SD);
@@ -177,27 +183,48 @@ public class DrivesDialogBox extends Dialog implements Observer {
     }
 
     private void initUI() {
-        Thread thread = new Thread(new Runnable() {
+        /* Every setVisibility() and every spinner adapter change has to happen
+         * on the UI thread.  This used to run on a worker thread, and the
+         * setVisibility(GONE) on a disabled drive reached
+         * ViewRootImpl.requestLayout(), which throws
+         * CalledFromWrongThreadException from a thread with no handler: the
+         * dialog appeared with all rows visible and the process died a moment
+         * later.  Only the file enumeration (already on its own thread inside
+         * populateDiskAdapter) may leave the UI thread. */
+        activity.runOnUiThread(new Runnable() {
+            @Override
             public void run() {
                 if (currMachine.isEnableCDROM()) {
+                    showRow(mCDLayout);
                     populateDiskAdapter(mCD, FileType.CDROM, false, currMachine.getCdImagePath());
                 } else {
-                    mCDLayout.setVisibility(View.GONE);
+                    hideRow(mCDLayout);
+                }
+                if (currMachine.isEnableCD2() || currMachine.getCd2ImagePath() != null) {
+                    showRow(mCD2Layout);
+                    populateDiskAdapter(mCD2, FileType.CDROM2, false,
+                            currMachine.getCd2ImagePath());
+                } else {
+                    hideRow(mCD2Layout);
                 }
                 if (currMachine.isEnableFDA()) {
+                    showRow(mFDALayout);
                     populateDiskAdapter(mFDA, FileType.FDA, false, currMachine.getFdaImagePath());
                 } else {
-                    mFDALayout.setVisibility(View.GONE);
+                    hideRow(mFDALayout);
                 }
                 if (currMachine.isEnableFDB()) {
+                    showRow(mFDBLayout);
                     populateDiskAdapter(mFDB, FileType.FDB, false, currMachine.getFdbImagePath());
                 } else {
-                    mFDBLayout.setVisibility(View.GONE);
+                    hideRow(mFDBLayout);
                 }
                 if (currMachine.isEnableSD()) {
-                    populateDiskAdapter(mSD, FileType.SD, false, currMachine.getCdImagePath());
+                    showRow(mSDLayout);
+                    /* The SD row used to be filled with the CD image path. */
+                    populateDiskAdapter(mSD, FileType.SD, false, currMachine.getSdImagePath());
                 } else {
-                    mSDLayout.setVisibility(View.GONE);
+                    hideRow(mSDLayout);
                 }
                 new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                     public void run() {
@@ -206,24 +233,53 @@ public class DrivesDialogBox extends Dialog implements Observer {
                 }, 500);
             }
         });
-        thread.setPriority(Thread.MIN_PRIORITY);
-        thread.start();
+    }
+
+    private static void hideRow(View row) {
+        if (row != null) {
+            row.setVisibility(View.GONE);
+        }
+    }
+
+    private static void showRow(View row) {
+        if (row != null) {
+            row.setVisibility(View.VISIBLE);
+        }
     }
 
     public void setDriveAttr(FileType fileType, final String file) {
-        notifyAction(MachineAction.INSERT_FAV, new Object[]{file, fileType});
-        if (fileType == FileType.CDROM && file != null && !file.trim().equals("")) {
-            notifyFieldChange(MachineProperty.CDROM, file);
-            setSpinnerValue(mCD, file);
-        } else if (fileType == FileType.SD && file != null && !file.trim().equals("")) {
-            notifyFieldChange(MachineProperty.SD, file);
-            setSpinnerValue(mSD, file);
-        } else if (file != null && !file.trim().equals("") && fileType == FileType.FDA) {
-            notifyFieldChange(MachineProperty.FDA, file);
-            setSpinnerValue(mFDA, file);
-        } else if (file != null && !file.trim().equals("") && fileType == FileType.FDB) {
-            notifyFieldChange(MachineProperty.FDB, file);
-            setSpinnerValue(mFDB, file);
+        /* Dispatcher.addDriveToList takes (FileType, path); the old order
+         * threw a ClassCastException inside the dispatcher thread, so the
+         * medium change that followed never ran at all. */
+        notifyAction(MachineAction.INSERT_FAV, new Object[]{fileType, file});
+        if (file == null || file.trim().equals(""))
+            return;
+        switch (fileType) {
+            case CDROM:
+                notifyFieldChange(MachineProperty.REMOVABLE_DRIVE,
+                        new Object[]{MachineProperty.CDROM, file});
+                setSpinnerValue(mCD, file);
+                break;
+            case CDROM2:
+                notifyFieldChange(MachineProperty.REMOVABLE_DRIVE,
+                        new Object[]{MachineProperty.CDROM2, file});
+                setSpinnerValue(mCD2, file);
+                break;
+            case SD:
+                notifyFieldChange(MachineProperty.REMOVABLE_DRIVE,
+                        new Object[]{MachineProperty.SD, file});
+                setSpinnerValue(mSD, file);
+                break;
+            case FDA:
+                notifyFieldChange(MachineProperty.REMOVABLE_DRIVE,
+                        new Object[]{MachineProperty.FDA, file});
+                setSpinnerValue(mFDA, file);
+                break;
+            case FDB:
+                notifyFieldChange(MachineProperty.REMOVABLE_DRIVE,
+                        new Object[]{MachineProperty.FDB, file});
+                setSpinnerValue(mFDB, file);
+                break;
         }
     }
 
@@ -280,6 +336,10 @@ public class DrivesDialogBox extends Dialog implements Observer {
             case CDROM:
                 if(value == null)
                     setDiskValue(mCD, "");
+                break;
+            case CDROM2:
+                if (value == null)
+                    setDiskValue(mCD2, "");
                 break;
             case FDA:
                 if(value == null)

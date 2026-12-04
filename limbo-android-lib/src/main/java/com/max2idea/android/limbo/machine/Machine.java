@@ -43,6 +43,10 @@ public class Machine extends Observable {
     private int cpuNum = 1;
     private int memory = 128;
     private int enableMTTCG;
+    // Henge accelerator: the in-process ARM64->ARM64 translator. It brings its
+    // own vCPU threads, so it is exclusive with MTTCG and with single-threaded
+    // TCG: enableHenge wins, then MTTCG, then plain TCG.
+    private int enableHenge;
     // Hardware acceleration is the default; VMExecutor falls back to TCG when
     // /dev/kvm is not usable on the device.
     private int enableKVM = 1;
@@ -202,6 +206,18 @@ public class Machine extends Observable {
             this.enableMTTCG = enableMTTCG;
             setChanged();
             notifyChanged(MachineProperty.ENABLE_MTTCG, enableMTTCG);
+        }
+    }
+
+    public int getEnableHenge() {
+        return enableHenge;
+    }
+
+    void setEnableHenge(int enableHenge) {
+        if (this.enableHenge != enableHenge) {
+            this.enableHenge = enableHenge;
+            setChanged();
+            notifyChanged(MachineProperty.ENABLE_HENGE, enableHenge);
         }
     }
 
@@ -723,11 +739,22 @@ public class Machine extends Observable {
             cpu = "n270";
             machineType = "pc";
             networkCard = "Default";
-        } else if (LimboApplication.arch == Config.Arch.arm || LimboApplication.arch == Config.Arch.arm64) {
+        } else if (LimboApplication.arch == Config.Arch.arm) {
             arch = "ARM";
             machineType = "versatilepb";
-            cpu = "Default";
+            cpu = "arm926";
             networkCard = "Default";
+            armInputDefaults();
+        } else if (LimboApplication.arch == Config.Arch.arm64) {
+            // "Default" means "send no -cpu", and qemu-system-aarch64 then
+            // falls back to cortex-a15, which is AArch32 only: a 64-bit
+            // kernel dies before the console is up.  "virt" is the only
+            // board a modern arm64 image can boot on.
+            arch = "ARM";
+            machineType = "virt";
+            cpu = "cortex-a57";
+            networkCard = "Default";
+            armInputDefaults();
         } else if (LimboApplication.arch == Config.Arch.ppc || LimboApplication.arch == Config.Arch.ppc64) {
             arch = "PPC";
             machineType = "g3beige";
@@ -738,6 +765,27 @@ public class Machine extends Observable {
             machineType = "Default";
             networkCard = "Default";
         }
+    }
+
+    /**
+     * Input and firmware defaults for the ARM targets.
+     *
+     * <p>"ps2" works by leaving the device to the machine, and that only pays
+     * off on a PC: the PS/2 controller is part of the i440fx/q35 southbridge.
+     * No ARM board builds an i8042 (the aarch64 target has no ISA bus at all),
+     * so the guest used to come up with a keyboard and a mouse that were not
+     * connected to anything. virt has a PCIe bus instead, which is what the
+     * USB controller and the HID devices below need.</p>
+     *
+     * <p>The firmware defaults to "None": a virt machine then boots whatever
+     * -kernel hands it, or nothing, instead of pulling in a 64 MiB EFI image
+     * the user may never have asked for.</p>
+     */
+    private void armInputDefaults() {
+        usbController = "qemu-xhci";
+        mouse = "usb-tablet";
+        keyboardDevice = "usb-kbd";
+        bios = ArchDefinitions.BIOS_ARM_NONE;
     }
 
     public String getSoundCard() {

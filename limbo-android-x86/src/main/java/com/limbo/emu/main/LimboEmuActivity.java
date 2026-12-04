@@ -49,9 +49,12 @@ public class LimboEmuActivity extends LimboActivity {
                 "https://github.com/limboemu/limbo/wiki/KolibriOS",
                 LinksManager.LinkType.ISO));
         super.onCreate(bundle);
-        //TODO: change location to something that the user will have access outside of limbo
-        //  like internal storage
-        Logger.setupLogFile("/limbo/limbo-x86-log.txt");
+        /*
+         * No Logger.setupLogFile("/limbo/limbo-x86-log.txt") here.  That file
+         * belongs to the removed native logger; pointing Config.logFilePath at
+         * it made View Log show that stale file instead of the logcat capture
+         * written to cache/limbolog.txt.
+         */
     }
 
     protected void loadQEMULib() {

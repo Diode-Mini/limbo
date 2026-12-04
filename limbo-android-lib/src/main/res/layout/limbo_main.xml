@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  主界面骨架：标题栏 + 三页容器 + 底部导航。
+
+  三页都放在这一棵视图树里（不是 Fragment，也不是 ViewPager），
+  因为 LimboActivity 里有四百多个 findViewById，它们全部指向这里的控件。
+  换成 Fragment 就要把这些引用一条条改成 view.findViewById，风险远大于收益。
+  同一时刻只有一页是 VISIBLE，测量和绘制成本跟只有一页时一样。
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/main_layout"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="match_parent"
+    android:background="@color/md_surface"
     android:keepScreenOn="true"
     android:orientation="vertical">
 
@@ -13,52 +23,30 @@
         android:background="?attr/colorSurface"
         android:elevation="0dp" />
 
-    <LinearLayout
-        android:id="@+id/scroll_layout"
+    <FrameLayout
+        android:id="@+id/page_host"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:layout_height="0dp"
+        android:layout_weight="1">
 
-        <androidx.core.widget.NestedScrollView
-            android:id="@+id/scroll_view"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fadeScrollbars="false">
+        <include layout="@layout/page_vm" />
 
-            <LinearLayout
-                android:id="@+id/scroll_content"
-                android:layout_width="fill_parent"
-                android:layout_height="wrap_content"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:orientation="vertical"
-                android:padding="15dp">
+        <!-- 另外两页默认隐藏：就算 setupBottomNav 因为某种原因没跑到，
+             也不会三页叠在一起。 -->
+        <include
+            android:visibility="gone"
+            layout="@layout/page_options" />
 
-                <include layout="@layout/machine_layout" />
+        <include
+            android:visibility="gone"
+            layout="@layout/page_about" />
+    </FrameLayout>
 
-                <include layout="@layout/status_layout" />
-
-                <include layout="@layout/controls_layout" />
-
-                <include layout="@layout/userinterface_layout" />
-
-                <include layout="@layout/board_layout" />
-
-                <include layout="@layout/storage_layout" />
-
-                <include layout="@layout/removable_storage_layout" />
-
-                <include layout="@layout/boot_layout" />
-
-                <include layout="@layout/graphics_layout" />
-
-                <include layout="@layout/audio_layout" />
-
-                <include layout="@layout/network_layout" />
-
-                <include layout="@layout/advanced_layout" />
-            </LinearLayout>
-        </androidx.core.widget.NestedScrollView>
-    </LinearLayout>
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/bottom_nav"
+        style="@style/Widget.Limbo.BottomNav"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:menu="@menu/nav_main" />
 
 </LinearLayout>

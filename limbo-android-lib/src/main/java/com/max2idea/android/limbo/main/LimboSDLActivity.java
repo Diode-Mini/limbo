@@ -40,6 +40,7 @@ import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.EditText;
@@ -56,6 +57,7 @@ import androidx.appcompat.widget.Toolbar;
 import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.files.FileUtils;
 import com.max2idea.android.limbo.help.Help;
+import com.max2idea.android.limbo.jni.VMExecutor;
 import com.max2idea.android.limbo.keyboard.KeyboardUtils;
 import com.max2idea.android.limbo.keymapper.KeyMapManager;
 import com.max2idea.android.limbo.log.Logger;
@@ -105,6 +107,15 @@ public class LimboSDLActivity extends SDLActivity
     private volatile boolean quit = false;
     private View mGap;
     private boolean resettingLayout;
+
+    /**
+     * True when the VM renders through Limbo's own EGL backend ("ldsp")
+     * instead of SDL.  The Surface is still the one this activity owns, so
+     * the toolbar, the menus, the keyboard button and the log viewer are
+     * identical for both backends - only the code that paints the Surface
+     * differs, and that lives in QEMU.
+     */
+    private boolean ldspBackend;
 
     public void showHints() {
         ToastUtils.toastShortTop(this, getString(R.string.PressVolumeDownForRightClick));
@@ -182,6 +193,10 @@ public class LimboSDLActivity extends SDLActivity
     }
 
     public void onDestroy() {
+        if (ldspBackend) {
+            // The Surface dies with this activity; stop QEMU drawing into it.
+            VMExecutor.setDisplaySurface(null);
+        }
         if (monitorDialog != null) {
             if (monitorDialog.isShowing())
                 monitorDialog.dismiss();
@@ -471,9 +486,6 @@ public class LimboSDLActivity extends SDLActivity
         monitorDialog.show();
     }
 
-    // FIXME: We need this to able to catch complex characters strings like
-    // grave and send it as text
-    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_MULTIPLE && event.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN) {
             sendText(event.getCharacters());
@@ -499,7 +511,9 @@ public class LimboSDLActivity extends SDLActivity
         }
     }
 
-    private void sendText(String string) {
+    // FIXME: We need this to able to catch complex characters strings like
+    // grave and send it as text
+    public void sendText(String string) {
         KeyCharacterMap keyCharacterMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
         KeyEvent[] keyEvents = keyCharacterMap.getEvents(string.toCharArray());
         if (keyEvents == null)
@@ -514,6 +528,13 @@ public class LimboSDLActivity extends SDLActivity
     }
 
     protected void onCreate(Bundle savedInstanceState) {
+        ldspBackend = !QemuVersions.isLegacy() && LimboSettingsManager.useLimboDisplay(this);
+        if (ldspBackend) {
+            // SDL normally asks for this when the guest sets its video mode;
+            // ldsp does not talk to SDL at all, so the activity has to hold
+            // the screen on itself or it dims after the usual timeout.
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         setupScreen();
         saveAudioState();
         super.onCreate(savedInstanceState);
@@ -650,6 +671,40 @@ public class LimboSDLActivity extends SDLActivity
         mGap = (View) findViewById(R.id.gap);
         updateLayout(getResources().getConfiguration().orientation);
 
+        setupLdspSurface();
+
+    }
+
+    /**
+     * Hands the SurfaceView's Surface to QEMU's ldsp backend.
+     *
+     * <p>Nothing here goes through SDL: the SDL video subsystem is only
+     * initialised when QEMU is started with "-display sdl", so in ldsp mode
+     * the SDLSurface above is an ordinary (empty) SurfaceView whose buffer we
+     * lend to QEMU.  That is why the activity - and therefore the whole
+     * runtime UI - can be shared by both backends.</p>
+     */
+    private void setupLdspSurface() {
+        if (!ldspBackend || mSurface == null) {
+            return;
+        }
+        mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                VMExecutor.setDisplaySurface(holder.getSurface());
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format,
+                                       int width, int height) {
+                // ldsp re-reads the window size every frame, nothing to do.
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                VMExecutor.setDisplaySurface(null);
+            }
+        });
     }
 
     private void setupKeyMapManager() {
@@ -987,6 +1042,12 @@ public class LimboSDLActivity extends SDLActivity
         if (mSurface == null || LimboSDLActivity.isResizing) {
             return;
         }
+        if (ldspBackend) {
+            // QEMU owns the Surface in this mode and scales the guest itself;
+            // asking the (unused) SDL surface to relayout only causes a
+            // fullscreen re-request in the middle of a resolution change.
+            return;
+        }
         Log.d(TAG, "VM resolution changed to " + width + "x" + height);
         ((LimboSDLSurface) mSurface).refreshSurfaceView();
     }
@@ -1167,7 +1228,13 @@ public class LimboSDLActivity extends SDLActivity
 //                Log.d(TAG, "sendMouseEvent button: " + button + ", action: " + action
 //                        + ", relative: " + relative + ", nx = " + nx + ", ny = " + ny
 //                        + ", delay = " + delayMs);
-                notifyAction(MachineAction.SEND_MOUSE_EVENT, new Object[]{button, action, relative ? 1 : 0, nx, ny});
+                if (VMExecutor.nativeLdspActive()) {
+                    // Only the backend that is really running gets the event.
+                    VMExecutor.nativeLdspMouse(button, action,
+                            relative ? 1 : 0, (int) nx, (int) ny);
+                } else {
+                    notifyAction(MachineAction.SEND_MOUSE_EVENT, new Object[]{button, action, relative ? 1 : 0, nx, ny});
+                }
                 if (delayMs > 0 && toolType != MotionEvent.TOOL_TYPE_MOUSE)
                     delay(delayMs);
             }
@@ -1191,7 +1258,9 @@ public class LimboSDLActivity extends SDLActivity
                     delay(delayMs);
 //                Log.d(TAG, "sendKeyEvent: " + ", keycode = " + keycode + ", down = " + down
 //                + ", delay = " + delayMs);
-                if (down)
+                if (VMExecutor.nativeLdspActive()) {
+                    VMExecutor.nativeLdspKey(keycode, down ? 1 : 0);
+                } else if (down)
                     SDLActivity.onNativeKeyDown(keycode);
                 else {
                     SDLActivity.onNativeKeyUp(keycode);

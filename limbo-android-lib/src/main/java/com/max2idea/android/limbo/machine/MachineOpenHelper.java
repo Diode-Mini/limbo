@@ -41,7 +41,7 @@ import java.util.Observer;
 public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatabase, Observer {
     private static final String TAG = "MachineOpenHelper";
 
-    private static final int DATABASE_VERSION = 21;
+    private static final int DATABASE_VERSION = 22;
     private static final String DATABASE_NAME = "LIMBO";
     private static final String MACHINE_TABLE_NAME = "machines";
 
@@ -64,7 +64,8 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
             + MachineProperty.USB_CONTROLLER.name() + " TEXT, "
             + MachineProperty.VGA_MEMORY.name() + " INTEGER, "
             + MachineProperty.MICROPHONE.name() + " INTEGER, "
-            + MachineProperty.KEYBOARD_DEVICE.name() + " TEXT "
+            + MachineProperty.KEYBOARD_DEVICE.name() + " TEXT, "
+            + MachineProperty.ENABLE_HENGE.name() + " INTEGER "
             + ");";
 
     private static MachineOpenHelper sInstance;
@@ -189,6 +190,10 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
         if (newVersion >= 21 && oldVersion <= 20) {
             db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.KEYBOARD_DEVICE + " TEXT;");
         }
+
+        if (newVersion >= 22 && oldVersion <= 21) {
+            db.execSQL("ALTER TABLE " + MACHINE_TABLE_NAME + " ADD COLUMN " + MachineProperty.ENABLE_HENGE + " INTEGER;");
+        }
     }
 
     public synchronized int insertMachine(Machine machine) {
@@ -243,6 +248,7 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
         stateValues.put(MachineProperty.KEYBOARD.name(), machine.getKeyboard());
         stateValues.put(MachineProperty.KEYBOARD_DEVICE.name(), machine.getKeyboardDevice());
         stateValues.put(MachineProperty.ENABLE_MTTCG.name(), machine.getEnableMTTCG());
+        stateValues.put(MachineProperty.ENABLE_HENGE.name(), machine.getEnableHenge());
         stateValues.put(MachineProperty.ENABLE_KVM.name(), machine.getEnableKVM());
 
         @SuppressLint("SimpleDateFormat")
@@ -306,7 +312,8 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 + MachineProperty.HDA_INTERFACE + ", " + MachineProperty.HDB_INTERFACE + ", " + MachineProperty.HDC_INTERFACE + ", " + MachineProperty.HDD_INTERFACE + ", "
                 + MachineProperty.CDROM_INTERFACE + ", " + MachineProperty.BIOS + ", "
                 + MachineProperty.CDROM2 + ", " + MachineProperty.CDROM2_INTERFACE + ", " + MachineProperty.USB_CONTROLLER + ", "
-                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + ", " + MachineProperty.KEYBOARD_DEVICE + " "
+                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + ", " + MachineProperty.KEYBOARD_DEVICE + ", "
+                + MachineProperty.ENABLE_HENGE + " "
                 + " from " + MACHINE_TABLE_NAME
                 + " where " + MachineProperty.STATUS + " in ( " + Config.STATUS_CREATED + " , " + Config.STATUS_PAUSED + " "
                 + " ) " + " and " + MachineProperty.MACHINE_NAME + "=\"" + machine + "\"" + ";";
@@ -392,6 +399,7 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
             String keyboardDevice = cur.getString(51);
             if (keyboardDevice != null && !keyboardDevice.isEmpty())
                 myMachine.setKeyboardDevice(keyboardDevice);
+            myMachine.setEnableHenge(cur.getInt(52));
         }
         cur.close();
 
@@ -448,7 +456,8 @@ public class MachineOpenHelper extends SQLiteOpenHelper implements IMachineDatab
                 + MachineProperty.HDA_INTERFACE + ", " + MachineProperty.HDB_INTERFACE + ", " + MachineProperty.HDC_INTERFACE + ", " + MachineProperty.HDD_INTERFACE + ", "
                 + MachineProperty.CDROM_INTERFACE + ", " + MachineProperty.BIOS + ", "
                 + MachineProperty.CDROM2 + ", " + MachineProperty.CDROM2_INTERFACE + ", " + MachineProperty.USB_CONTROLLER + ", "
-                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + " "
+                + MachineProperty.VGA_MEMORY + ", " + MachineProperty.MICROPHONE + ", "
+                + MachineProperty.ENABLE_HENGE + " "
                 // Table
                 + " from " + MACHINE_TABLE_NAME + " order by 1; ";
 

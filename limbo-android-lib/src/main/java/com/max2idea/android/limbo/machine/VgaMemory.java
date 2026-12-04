@@ -84,15 +84,23 @@ public final class VgaMemory {
             return new Support("ati-vga", ATI_RANGE);
         // "qxl" is remapped to std at startup (this build has no SPICE) and
         // "Default" lets QEMU instantiate the standard adapter, so both end up
-        // as a plain VGA device.
-        if (id.equals("std") || id.equals("qxl") || id.equals("Default"))
+        // as a plain VGA device. "VGA" is the same adapter spelled as a device
+        // model, which is how the ARM targets have to request it.
+        if (id.equals("std") || id.equals("qxl") || id.equals("Default")
+                || id.equals("VGA"))
             return new Support("VGA", VGA_RANGE);
         if (id.equals("nvidia-quadro2"))
             return new Support("nvidia-quadro2", NVIDIA_RANGE);
-        if (id.equals("cirrus"))
+        if (id.equals("cirrus") || id.equals("cirrus-vga"))
             return new Support("cirrus-vga", CIRRUS_RANGE);
         if (id.equals("vmware"))
             return new Support("vmware-svga", VGA_RANGE);
+        // vmvga is the qemus/qemu-vmvga SVGA-II implementation. It derives
+        // from VGACommonState, so the same 1..512 MB clamp and power-of-two
+        // rounding applies; the device default is 16 MB. It may carry the
+        // 3d/vgpu properties appended by the machine settings.
+        if (id.equals("vmvga") || id.startsWith("vmvga,"))
+            return new Support("vmvga", VGA_RANGE);
         return null;
     }
 
@@ -101,9 +109,10 @@ public final class VgaMemory {
         if (vga == null)
             return 0;
         String id = vga.trim();
-        if (id.equals("cirrus"))
+        if (id.equals("cirrus") || id.equals("cirrus-vga"))
             return 4;
-        if (id.equals("std") || id.equals("vmware")
+        if (id.equals("std") || id.equals("VGA") || id.equals("vmware")
+                || id.equals("vmvga") || id.startsWith("vmvga,")
                 || id.equals("ati-vga") || id.startsWith("ati-vga,"))
             return 16;
         // Quadro2 Pro shipped with 64 MB and the device defaults to that.

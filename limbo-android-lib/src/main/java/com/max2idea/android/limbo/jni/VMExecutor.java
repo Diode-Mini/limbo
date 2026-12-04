@@ -24,6 +24,7 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.Surface;
 
 import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.files.FileUtils;
@@ -130,6 +131,48 @@ public class VMExecutor extends MachineExecutor {
     public native void nativeFullscreen();
 
     public native void nativeRefreshScreen(int value);
+
+    /**
+     * 把渲染用的 Surface 交给 QEMU 的 ldsp 后端；传 null 表示 Surface 已经
+     * 销毁，后端要停止绘制。
+     *
+     * <p>SDL 后端下这个调用是空操作（符号存在但后端没初始化），所以两条路径
+     * 用同一套 Activity 代码都不会出问题。</p>
+     */
+    public static native void setDisplaySurface(Surface surface);
+
+    /**
+     * QEMU 现在是不是真的跑在 ldsp 后端上。
+     *
+     * <p>输入走哪条路必须看这个，而不是看设置里的显示后端：设置是启动前
+     * 读的，参数是启动时传的，两者之间任何一次改写都会让按键被送进一个
+     * 根本没在运行的后端，然后静默丢掉。</p>
+     */
+    public static native boolean nativeLdspActive();
+
+    /**
+     * 把 Android 的按键直接送进 QEMU 的输入层（ldsp 后端用）。
+     *
+     * <p>SDL 后端走的是 {@code SDLActivity.onNativeKeyDown}，事件先进 SDL
+     * 队列再被 QEMU 的 SDL 前端取走；ldsp 下没有 SDL 前端，所以这里直接调
+     * QEMU 的 keyboard API，键码映射在 native 侧完成。</p>
+     *
+     * @param keycode android.view.KeyEvent.KEYCODE_* 值
+     * @param down    1 按下，0 抬起
+     */
+    public static native void nativeLdspKey(int keycode, int down);
+
+    /**
+     * 把触摸/鼠标事件直接送进 QEMU 的输入层（ldsp 后端用）。
+     *
+     * @param button   1/2/3 = 左/中/右，按键事件时有效
+     * @param action   0 按下、1 抬起、2 移动、7 悬停移动、8 滚轮
+     * @param relative 1 表示 x/y 是增量
+     * @param x        窗口像素坐标或水平增量/滚轮量
+     * @param y        窗口像素坐标或垂直增量/滚轮量
+     */
+    public static native void nativeLdspMouse(int button, int action,
+                                              int relative, int x, int y);
 
     /**
      * Creates a disk image using QEMU's own block layer, i.e. the same code
@@ -251,7 +294,11 @@ public class VMExecutor extends MachineExecutor {
             case x86_64:
                 return "libqemu-system-x86_64.so";
             case arm:
-                return "libqemu-system-arm.so";
+                // QEMU's aarch64 build carries the same target/arm TCG core
+                // and the same 32 bit boards (versatilepb, vexpress, ...);
+                // AArch32 is just another execution state of an ARMv8 CPU.
+                // There is therefore no libqemu-system-arm.so in this APK.
+                return "libqemu-system-aarch64.so";
             case arm64:
                 return "libqemu-system-aarch64.so";
             case ppc:
@@ -351,7 +398,21 @@ public class VMExecutor extends MachineExecutor {
             paramsList.add("none");
 
             paramsList.add("-serial");
-            paramsList.add("none");
+            if (hengeActive()) {
+                /*
+                 * TEMPORARY bring-up diagnostic -- remove once the guest boots.
+                 *
+                 * The guest is landing in EDK2's DefaultExceptionHandler, which
+                 * prints "Synchronous Exception at 0x%X" to the first serial
+                 * port and then CpuDeadLoop()s at pc 0x5088.  With -serial none
+                 * that line goes nowhere and the only visible symptom is a
+                 * frozen pc.  Writing it to a file turns "black screen" into a
+                 * faulting address; View Log appends the file.
+                 */
+                paramsList.add("file:" + getHengeSerialLogPath());
+            } else {
+                paramsList.add("none");
+            }
 
             paramsList.add("-parallel");
             paramsList.add("none");
@@ -362,28 +423,52 @@ public class VMExecutor extends MachineExecutor {
             paramsList.add(getMachine().getKeyboard());
         }
 
+        // Mouse and keyboard. "ps2" means "emit no -device and let the machine
+        // type keep its own i8042"; that only exists on the PC targets, so on
+        // ARM it is remapped to the USB pair instead of leaving the guest with
+        // nothing attached at all (an old ARM machine could still carry it).
+        String mouseDevice = getMachine().getMouse();
+        String keyboardDevice = getMachine().getKeyboardDevice();
+        if (ArchDefinitions.isArm()) {
+            if (mouseDevice != null && mouseDevice.equals("ps2"))
+                mouseDevice = "usb-tablet";
+            if (keyboardDevice != null && keyboardDevice.equals("ps2"))
+                keyboardDevice = "usb-kbd";
+        }
+
         // The USB host controller is chosen in the advanced settings. The
         // default ("none" internally, shown as "Default") adds no -device at
-        // all, so the machine type keeps the controller it builds in.
+        // all, so the machine type keeps the controller it builds in. No ARM
+        // board has one built in, though, and a USB HID device without any
+        // controller is a hard startup error, so supply xHCI in that case.
         String usbController = getMachine().getUsbController();
-        if (usbController != null && !usbController.isEmpty()
-                && !usbController.equalsIgnoreCase("none")) {
+        boolean controllerExplicit = usbController != null && !usbController.isEmpty()
+                && !usbController.equalsIgnoreCase("none");
+        if (!controllerExplicit && ArchDefinitions.isArm()
+                && (isUsbInput(mouseDevice) || isUsbInput(keyboardDevice))) {
+            usbController = "qemu-xhci";
+            controllerExplicit = true;
+        }
+        if (controllerExplicit) {
             paramsList.add("-device");
             paramsList.add(usbController);
         }
 
-        if (getMachine().getMouse() != null && !getMachine().getMouse().equals("ps2")) {
+        if (mouseDevice != null && !mouseDevice.isEmpty() && !mouseDevice.equals("ps2")) {
             paramsList.add("-device");
-            paramsList.add(getMachine().getMouse());
+            paramsList.add(mouseDevice);
         }
 
-        // Keyboard controller, same convention as the mouse: "ps2" keeps the
-        // i8042 the machine type already builds, anything else is passed on.
-        String keyboardDevice = getMachine().getKeyboardDevice();
         if (keyboardDevice != null && !keyboardDevice.isEmpty() && !keyboardDevice.equals("ps2")) {
             paramsList.add("-device");
             paramsList.add(keyboardDevice);
         }
+    }
+
+    /** True for the device models that need a USB bus underneath them. */
+    private static boolean isUsbInput(String device) {
+        return device != null && (device.equals("usb-kbd") || device.equals("usb-mouse")
+                || device.startsWith("usb-tablet"));
     }
 
     /**
@@ -524,10 +609,14 @@ public class VMExecutor extends MachineExecutor {
                 ? "sdl,id=" + AUDIODEV_ID
                 : "sdl,id=" + AUDIODEV_ID + ",in.voices=0");
 
-        /* The HDA controller needs its codec instantiated separately. */
+        /* The HDA controller needs its codec instantiated separately.  Only
+         * the codec carries the audiodev property (hda-codec.c
+         * DEFINE_AUDIO_PROPERTIES); the intel-hda controller itself does not
+         * have one, and passing audiodev= to it aborts the VM with
+         * "Property 'intel-hda.audiodev' not found". */
         if (soundCard.equals("intel-hda")) {
             paramsList.add("-device");
-            paramsList.add("intel-hda,audiodev=" + AUDIODEV_ID);
+            paramsList.add("intel-hda");
             paramsList.add("-device");
             paramsList.add("hda-duplex,audiodev=" + AUDIODEV_ID);
             return;
@@ -598,8 +687,35 @@ public class VMExecutor extends MachineExecutor {
             paramsList.add(getMachine().getCpuNum() + "");
         }
         String machineTypeValue = getMachineType();
+        /* Henge only owns a GICv3 and only models EL0/EL1, so the machine has
+         * to be virt with an explicit GICv3. Choosing it also means the board
+         * is fixed: there is no point letting QEMU pick the default (which
+         * would be the same virt, but with gic-version=max and thus possibly
+         * GICv2, which the accelerator refuses).
+         *
+         * ITS stays on, which is virt's own default.  The engine implements a
+         * full ITS: hw/intc/arm_gicv3_its.c hands the GITS_TRANSLATER write of
+         * a virtio device to the engine's authoritative ITS
+         * (henge_shadow_its_msi -> hv_gicv3_its_msi), so an MSI-X becomes an
+         * LPI.  The its=off in the upstream README predates that hook; copying
+         * it here would push every virtio interrupt back onto a shared
+         * level-triggered INTx line. */
+        if (hengeActive()) {
+            if (machineTypeValue == null || "Default".equals(machineTypeValue))
+                machineTypeValue = "virt";
+            if (machineTypeValue.startsWith("virt")
+                    && !machineTypeValue.contains("gic-version="))
+                machineTypeValue += ",gic-version=3";
+        }
         if (machineTypeValue != null && !machineTypeValue.equals("Default")) {
             StringBuilder machineOpts = new StringBuilder(machineTypeValue);
+            /* A 32 bit guest cannot address the PCI window that virt maps
+             * above 1 GiB by default; without highmem=off the kernel finds
+             * no PCI and dies before the console.  qemu-system-aarch64 runs
+             * AArch32 guests, this is the one property they need changed. */
+            if (LimboApplication.arch == Config.Arch.arm
+                    && machineTypeValue.startsWith("virt"))
+                machineOpts.append(",highmem=off");
             // QEMU 11 dropped -no-hpet, it is a machine property now. 2.9.1 still
             // has only the switch and rejects the property, so keep them apart.
             if (!legacyQemu() && getMachine().getDisableHPET() != 0)
@@ -636,7 +752,7 @@ public class VMExecutor extends MachineExecutor {
         // XXX: we add the acceleration options after the extra params
         // this is due to QEMU applying the first instance of this option
         // so the extra params cannot override it.
-        if (Config.isKvmUsable()) {
+        if (Config.isKvmUsable() && getMachine().getEnableKVM() == 1) {
             paramsList.add("-enable-kvm");
         } else if (legacyQemu()) {
             // 2.9.1 understands thread= on -accel but not tb-size: back then the
@@ -650,10 +766,74 @@ public class VMExecutor extends MachineExecutor {
                 paramsList.add("-tb-size");
                 paramsList.add(tbMiB + "");
             }
+        } else if (hengeActive()) {
+            // The Henge translator brings its own vCPU threads and its own
+            // GICv3 model. It is mutually exclusive with both TCG modes: the
+            // UI keeps the two switches apart, and this is the backstop for
+            // machines saved before that rule existed.
+            //
+            // TEMPORARY BRING-UP DIAGNOSTIC -- remove once the guest boots.
+            //
+            //   trace=ram  one line per mirror add/del at machine setup, and
+            //              nothing during execution.  It answers one question:
+            //              did the 64 MB pflash window (where edk2's reset
+            //              vector at pa=0 lives) reach the engine?  Without it
+            //              the guest cannot fetch its first instruction.
+            //
+            // stats= is deliberately NOT set.  Its default (3600 s) keeps the
+            // engine's counters running and silent; asking for stats=3 made
+            // print_stats() emit ~25 lines to stderr every 4096 blocks, and on
+            // Android that stderr is a pipe into logd -- the vCPU thread then
+            // sat in __android_log_write long enough that the guest advanced
+            // 4096 blocks per 12 s (341 blocks/s, 2.9 ms each).  The heartbeat
+            // in the kicker thread reports live pc and blocks/s instead, from a
+            // thread that cannot be blocked by the log path.
+            //
+            // trace= takes exactly one channel per -accel value: ',' is the
+            // option separator for -accel, so "trace=ram,sysreg" would be
+            // parsed as trace=ram plus a second, unnamed accel ("sysreg") and
+            // QEMU would refuse to start.
+            paramsList.add("-accel");
+            paramsList.add("henge,trace=ram");
         } else {
             paramsList.add("-accel");
             paramsList.add(buildTcgOption());
         }
+    }
+
+    /**
+     * Whether this VM can and should use the Henge accelerator.
+     *
+     * <p>Henge copies AArch64 instructions 1:1 onto an AArch64 host, so it only
+     * exists in the aarch64 build of the engine and only for a 64-bit guest.
+     * It also owns the GIC (GICv3 only) and models EL0/EL1 only, which in
+     * practice means the "virt" machine. Anything else stays on TCG instead of
+     * failing at startup.</p>
+     */
+    private boolean hengeActive() {
+        if (legacyQemu() || getMachine().getEnableHenge() == 0)
+            return false;
+        if (LimboApplication.arch != Config.Arch.arm64)
+            return false;
+        // KVM and Henge both own the vCPU threads; KVM wins when the user has
+        // left it enabled. Turning the KVM switch off lets Henge take over.
+        if (Config.isKvmUsable() && getMachine().getEnableKVM() == 1)
+            return false;
+        String machineType = getMachineType();
+        return machineType == null || machineType.equals("Default")
+                || machineType.startsWith("virt");
+    }
+
+    /**
+     * Where the guest's first serial port goes under henge, so EDK2's own
+     * diagnostics survive.  Same directory the firmware images are unpacked
+     * into, so it is guaranteed to exist and to be writable.
+     */
+    private String getHengeSerialLogPath() {
+        java.io.File dir = new java.io.File(
+                LimboApplication.getInstance().getCacheDir(), "limbo");
+        dir.mkdirs();
+        return new java.io.File(dir, "henge-serial.log").getAbsolutePath();
     }
 
     /**
@@ -726,6 +906,11 @@ public class VMExecutor extends MachineExecutor {
         } else if ((LimboApplication.arch == Config.Arch.sparc || LimboApplication.arch == Config.Arch.sparc64)
                 && machineType.equals("Default")) {
             machineType = null;
+        } else if ((LimboApplication.arch == Config.Arch.arm || LimboApplication.arch == Config.Arch.arm64)
+                && machineType != null && machineType.equals("Default")) {
+            // Let qemu-system-aarch64/-arm fall back to its own default board
+            // (virt), instead of forcing a board the user never picked.
+            machineType = null;
         }
         return machineType;
     }
@@ -779,8 +964,14 @@ public class VMExecutor extends MachineExecutor {
         paramsList.add(netParams);
 
         String networkCard = getNicCard();
-        if (networkCard == null || networkCard.equals("Default"))
-            networkCard = "e1000"; // machine default NIC for pc/q35
+        if (networkCard == null || networkCard.equals("Default")) {
+            // "Default" means the adapter the board is normally used with, and
+            // that differs per target: e1000 is the PC default, while virt has
+            // no on-board NIC and is documented with virtio-net-pci. Both
+            // devices exist in both builds, this is about what the guest
+            // images for that architecture expect to find.
+            networkCard = ArchDefinitions.isArm() ? "virtio-net-pci" : "e1000";
+        }
         paramsList.add("-device");
         paramsList.add(networkCard + ",netdev=" + netdevId);
     }
@@ -816,11 +1007,119 @@ public class VMExecutor extends MachineExecutor {
     }
 
     /**
+     * ARM firmware.
+     *
+     * <p>Both EDK2 builds are 64 MiB pflash images, which is exactly one bank
+     * of the virt machine's flash array (VIRT_FLASH is 128 MiB, split into
+     * code at 0x0 and variables at 0x4000000). They cannot be loaded through
+     * -bios: that path copies the file into guest RAM, and a flash layout is
+     * not a RAM image. The code bank goes to pflash unit 0 read-only, the
+     * writable variable store to unit 1.</p>
+     *
+     * <p>Choosing "None" leaves the command line untouched, which is what a
+     * direct kernel boot (-kernel/-initrd/-append) needs.</p>
+     */
+    private void addArmBiosOptions(ArrayList<String> paramsList) {
+        String bios = getMachine().getBios();
+        if (bios == null || bios.isEmpty()
+                || ArchDefinitions.BIOS_ARM_NONE.equals(bios)
+                // "Auto" is what machines created by an older build carry.
+                || ArchDefinitions.BIOS_AUTO.equals(bios))
+            return;
+
+        // pflash only exists on the virt machine; the older ARM boards have
+        // no flash array at all, so UEFI is simply not available there.
+        String machineType = getMachine().getMachineType();
+        if (machineType != null && !machineType.equals("Default")
+                && !machineType.startsWith("virt")) {
+            Log.w(TAG, "UEFI needs the pflash of the virt machine, '"
+                    + machineType + "' has none; booting without firmware");
+            return;
+        }
+
+        boolean arm32 = ArchDefinitions.BIOS_ARM_EFI32.equals(bios);
+        File code = armFirmware(arm32
+                ? ArchDefinitions.ARM_EFI32_CODE_FILE
+                : ArchDefinitions.ARM_EFI64_CODE_FILE);
+        if (code == null)
+            return;
+
+        File vars = new File(LimboApplication.getBasefileDir(),
+                arm32 ? ArchDefinitions.ARM_EFI32_VARS_FILE
+                        : ArchDefinitions.ARM_EFI64_VARS_FILE);
+        if (!vars.exists() || vars.length() == 0) {
+            File template = armFirmware(ArchDefinitions.ARM_EFI_VARS_TEMPLATE);
+            if (template == null)
+                return;
+            try {
+                java.nio.file.Files.copy(template.toPath(), vars.toPath());
+            } catch (Exception e) {
+                Log.e(TAG, "Could not create the EFI variable store: " + e.getMessage());
+                return;
+            }
+        }
+
+        paramsList.add("-drive");
+        paramsList.add("if=pflash,format=raw,unit=0,readonly=on,file="
+                + code.getAbsolutePath());
+        paramsList.add("-drive");
+        paramsList.add("if=pflash,format=raw,unit=1,file="
+                + vars.getAbsolutePath());
+    }
+
+    /**
+     * Returns a firmware image from the roms directory, unpacking the gzipped
+     * copy that ships in assets on first use. The images are 64 MiB of mostly
+     * 0xFF, so shipping them raw would cost 192 MiB of assets; unpacking takes
+     * a moment but happens once per image.
+     */
+    private File armFirmware(String fileName) {
+        File target = new File(LimboApplication.getBasefileDir(), fileName);
+        if (target.exists() && target.length() > 0)
+            return target;
+
+        File packed = new File(LimboApplication.getBasefileDir(),
+                fileName + ArchDefinitions.ARM_FIRMWARE_PACKED_SUFFIX);
+        if (!packed.exists()) {
+            Log.e(TAG, "Firmware image is missing: " + packed.getAbsolutePath());
+            return null;
+        }
+
+        // Unpack next to the target and rename at the end, so an interrupted
+        // run cannot leave a half image that looks complete next time.
+        File tmp = new File(target.getAbsolutePath() + ".part");
+        try (java.util.zip.GZIPInputStream in = new java.util.zip.GZIPInputStream(
+                new java.io.BufferedInputStream(new java.io.FileInputStream(packed)));
+             java.io.OutputStream out = new java.io.BufferedOutputStream(
+                     new java.io.FileOutputStream(tmp))) {
+            byte[] buffer = new byte[1 << 16];
+            int read;
+            while ((read = in.read(buffer)) > 0)
+                out.write(buffer, 0, read);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not unpack " + packed.getName() + ": " + e.getMessage());
+            tmp.delete();
+            return null;
+        }
+
+        if (!tmp.renameTo(target)) {
+            Log.e(TAG, "Could not install " + target.getAbsolutePath());
+            tmp.delete();
+            return null;
+        }
+        return target;
+    }
+
+    /**
      * Selects the x86 firmware image. "Auto" means no -bios at all: -L already
      * points QEMU at the roms directory and it picks the matching firmware
      * itself. OVMF needs an explicit pair of pflash drives.
      */
     private void addBiosOptions(ArrayList<String> paramsList) {
+        if (ArchDefinitions.isArm()) {
+            addArmBiosOptions(paramsList);
+            return;
+        }
         if (LimboApplication.arch != Config.Arch.x86
                 && LimboApplication.arch != Config.Arch.x86_64) {
             return;
@@ -883,6 +1182,37 @@ public class VMExecutor extends MachineExecutor {
                 + vars.getAbsolutePath());
     }
 
+    /**
+     * Maps the PC-style -vga keywords onto device models for the ARM targets.
+     *
+     * <p>-vga is resolved by the machine itself in its init(): the PC boards
+     * call pci_vga_init()/isa_vga_init(), and no ARM board does. Passing
+     * -vga std to qemu-system-aarch64 therefore creates nothing at all, the
+     * guest runs without a framebuffer and Limbo shows a black screen. The
+     * same adapters exist as devices and work on any board with a PCI bus
+     * (virt, versatilepb, vexpress, sbsa-ref), so the values stored by an
+     * older build keep working after this translation. vmware-svga is x86-only
+     * in this build (CONFIG_VMWARE_VGA), so it degrades to the standard VGA
+     * device instead of failing to start.</p>
+     */
+    private static String armVgaDevice(String vga) {
+        switch (vga) {
+            case "":
+            case "Default":
+            case "std":
+                return "VGA";
+            case "cirrus":
+                return "cirrus-vga";
+            case "vmware":
+                return "VGA";
+            case "virtio":
+                return "virtio-gpu-pci";
+            default:
+                // Already a device model (virtio-gpu-pci, VGA, ati-vga,...)
+                return vga;
+        }
+    }
+
     private void addGraphicsOptions(ArrayList<String> paramsList) {
         String vga = getMachine().getVga();
         if (vga == null)
@@ -894,6 +1224,11 @@ public class VMExecutor extends MachineExecutor {
         if (vga.equals("qxl")) {
             vga = "std";
         }
+        // -vga only works on the PC machines; an ARM board never instantiates
+        // the adapter itself, so the classic keyword values are translated to
+        // the matching device model instead of being handed to -vga.
+        if (ArchDefinitions.isArm())
+            vga = armVgaDevice(vga);
         if (vga.equals("Default")) {
             //do nothing
         } else if (vga.equals("nographic")) {
@@ -933,7 +1268,16 @@ public class VMExecutor extends MachineExecutor {
             paramsList.add("-display");
             // 2.9.1 predates the "gl" property and renders through the SDL2-2D
             // backend, which is what its Limbo patch was written against.
-            paramsList.add(legacyQemu() ? "sdl" : "sdl,gl=on");
+            // ldsp is Limbo's own EGL/GLES backend, it only exists in the
+            // 11.x build.
+            if (legacyQemu()) {
+                paramsList.add("sdl");
+            } else if (LimboSettingsManager.useLimboDisplay(
+                    LimboApplication.getInstance())) {
+                paramsList.add("ldsp");
+            } else {
+                paramsList.add("sdl,gl=on");
+            }
         }
     }
 
@@ -1262,14 +1606,20 @@ public class VMExecutor extends MachineExecutor {
 
         // QEMU has always supported two IDE/SCSI optical drives; expose the
         // second one so a guest that asks for a second disc actually gets it.
+        // The drive is also created when the user enabled it but has not
+        // picked a disc yet: an empty tray is the only way to insert a medium
+        // later, because an IDE port cannot be hot-added after the machine
+        // started.
         String cd2ImagePath = getDriveFilePath(getMachine().getCd2ImagePath());
-        if (cd2ImagePath != null) {
+        if (cd2ImagePath != null || getMachine().isEnableCD2()) {
             if (Config.legacyDrives) {
-                paramsList.add("-cdrom");
-                paramsList.add(cd2ImagePath);
+                if (cd2ImagePath != null) {
+                    paramsList.add("-cdrom");
+                    paramsList.add(cd2ImagePath);
+                }
             } else {
-                addStorageDevice(paramsList, cd2ImagePath, CD2_DRIVE_INDEX,
-                        getMachine().getCD2Interface(), true);
+                addStorageDevice(paramsList, cd2ImagePath == null ? "" : cd2ImagePath,
+                        CD2_DRIVE_INDEX, getMachine().getCD2Interface(), true);
             }
         }
 
@@ -1387,13 +1737,25 @@ public class VMExecutor extends MachineExecutor {
      * stderr/stdout is mirrored into logcat (tag "QEMU"); FileUtils captures
      * that stream into the file View Log reads.
      */
+    /**
+     * The file "View Log" reads.  QEMU's output is captured by the JNI layer
+     * (limbo_log_begin) and written straight to this path: re-reading logcat
+     * from inside the app cannot work, because a normal app has held no
+     * READ_LOGS permission since Android 4.1 and the collector came back
+     * empty no matter what QEMU printed.
+     */
     public static String getQemuLogPath() {
-        return null;
+        if (Config.logFilePath == null) {
+            Config.logFilePath = LimboApplication.getInstance().getCacheDir()
+                    + "/" + Config.destLogFilename;
+        }
+        return Config.logFilePath;
     }
 
     public String start() {
         String res = null;
         applySdlScaleMode();
+        prepareVulkanIcd();
         try {
             String[] params = prepareParams(LimboApplication.getInstance());
             printParams(params);
@@ -1417,6 +1779,25 @@ public class VMExecutor extends MachineExecutor {
             return res;
         }
         return res;
+    }
+
+    /**
+     * Writes the Vulkan ICD manifest that points at the selected driver.
+     *
+     * <p>Android's system loader deliberately ignores VK_ICD_FILENAMES and
+     * only scans /vendor/lib64/hw, so a non-root app cannot make it load a
+     * driver from its own directory. Limbo therefore ships its own copy of
+     * the Khronos loader (libvulkan_limbo.so); that loader reads this
+     * manifest.</p>
+     *
+     * <p>Imported AdrenoTools packages export the Vulkan HAL entry point
+     * (HMI) instead of an ICD, so for those the manifest points at
+     * libvulkan_hal_shim.so and the library itself is passed through
+     * LIMBO_VULKAN_DRIVER. DriverStore owns the selection.</p>
+     */
+    private void prepareVulkanIcd() {
+        com.max2idea.android.limbo.driver.DriverStore.prepareVulkan(
+                LimboApplication.getInstance());
     }
 
     /**

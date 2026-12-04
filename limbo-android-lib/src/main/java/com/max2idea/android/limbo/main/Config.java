@@ -88,6 +88,13 @@ public class Config {
     public static final String newVersionLink = "https://raw.githubusercontent.com/limboemu/limbo/master/VERSION";
     public static final String otherOSLink = "https://github.com/limboemu/limbo/wiki/Other-Operating-Systems";
 
+    // This fork. Kept next to the upstream links so the About page has one place
+    // to look: sourceLink is where the published binary's source actually lives,
+    // upstreamLink is the project it was forked from.
+    public static final String sourceLink = "https://github.com/Diode-Mini/limbo";
+    public static final String upstreamLink = "https://github.com/limboemu/limbo";
+    public static final String issuesLink = "https://github.com/Diode-Mini/limbo/issues";
+
     public static final boolean enableKeyboardLayoutOption = true;
     public static final boolean enableMouseOption = true;
 
@@ -235,5 +242,8 @@ public class Config {
 
     public static final String QEMU_SUFFIX_11 = "-1111";
     public static final String QEMU_SUFFIX_29 = "-291";
+
+    /** 「显示」下拉里的第三种取值：QEMU 直接画到 Surface，不经过 SDL。 */
+    public static final String UI_LIMBO_GL = "Limbo GL";
 
 }

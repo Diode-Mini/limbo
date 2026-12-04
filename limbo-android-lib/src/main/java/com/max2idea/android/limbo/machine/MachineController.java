@@ -160,6 +160,12 @@ public class MachineController {
             case CDROM:
                 getMachine().setCdImagePath(value);
                 break;
+            case CDROM2:
+                getMachine().setCd2ImagePath(value);
+                break;
+            case SD:
+                getMachine().setSdImagePath(value);
+                break;
             case FDA:
                 getMachine().setFdaImagePath(value);
                 break;

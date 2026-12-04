@@ -1,0 +1,5 @@
+AC97
+ES1370
+intel-hda
+virtio-sound-pci
+virtio-sound-device

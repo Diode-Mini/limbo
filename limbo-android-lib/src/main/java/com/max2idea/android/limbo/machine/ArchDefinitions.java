@@ -35,35 +35,61 @@ import java.util.Arrays;
 public class ArchDefinitions {
     private static String TAG = "ArchDefinitions";
 
-    public static ArrayList<String> getSoundcards(Context context) {
-        ArrayList<String> commonSoundcards = new ArrayList<>();
-        commonSoundcards.addAll(Arrays.asList(Installer.getAttrs(context,
-                QemuVersions.isLegacy() ? R.raw.common_soundcards_291 : R.raw.common_soundcards)));
-        return commonSoundcards;
+    /** True for the aarch64 target, which also runs 32-bit ARM guests. */
+    public static boolean isArm() {
+        return LimboApplication.arch == Config.Arch.arm
+                || LimboApplication.arch == Config.Arch.arm64;
     }
 
-    public static ArrayList<String> getNetworkDevices(Context context) {
-        ArrayList<String> commonNetworkCards = new ArrayList<>();
-        commonNetworkCards.addAll(Arrays.asList(Installer.getAttrs(context,
-                QemuVersions.isLegacy() ? R.raw.common_nic_cards_291 : R.raw.common_nic_cards)));
+    /**
+     * Sound cards of the target QEMU binary.
+     *
+     * <p>qemu-system-aarch64 and qemu-system-x86_64 are two different builds
+     * with two different device sets, so one shared list cannot describe both.
+     * The ISA cards (sb16, adlib, gus, cs4231a, isa-pcspk) are compiled only
+     * into the x86 target: their Kconfig entries depend on ISA_BUS and the
+     * aarch64 target has no ISA bus at all, so passing -device sb16 to it dies
+     * with "Parameter 'sb16' not found". The ARM list therefore carries its own
+     * set - AC97, ES1370 and intel-hda sit on PCI and work on virt/versatile,
+     * the virtio cards need no emulation of a legacy chip at all.</p>
+     */
+    public static ArrayList<String> getSoundcards(Context context) {
+        ArrayList<String> soundcards = new ArrayList<>();
+        if (isArm()) {
+            soundcards.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.arm_soundcards)));
+        } else {
+            soundcards.addAll(Arrays.asList(Installer.getAttrs(context,
+                    QemuVersions.isLegacy() ? R.raw.common_soundcards_291 : R.raw.common_soundcards)));
+        }
+        return soundcards;
+    }
 
+    /**
+     * NICs of the target QEMU binary, again one list per target instead of a
+     * common list plus extras. The PCI adapters exist in both builds, but
+     * ne2k_isa does not exist on aarch64 and the on-SoC controllers
+     * (smc91c111, lan9118, ftgmac100, cadence_gem, allwinner_emac, imx.fec,
+     * imx.enet, stellaris_enet) do not exist on x86_64.
+     */
+    public static ArrayList<String> getNetworkDevices(Context context) {
         ArrayList<String> networkCards = new ArrayList<>();
         switch (LimboApplication.arch) {
             case x86:
             case x86_64:
                 networkCards.add("Default");
-                networkCards.addAll(commonNetworkCards);
+                networkCards.addAll(Arrays.asList(Installer.getAttrs(context,
+                        QemuVersions.isLegacy() ? R.raw.common_nic_cards_291 : R.raw.common_nic_cards)));
                 break;
             case arm:
             case arm64:
                 networkCards.add("Default");
-                networkCards.addAll(commonNetworkCards);
                 networkCards.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.arm_nic_cards)));
                 break;
             case ppc:
             case ppc64:
                 networkCards.add("Default");
-                networkCards.addAll(commonNetworkCards);
+                networkCards.addAll(Arrays.asList(Installer.getAttrs(context,
+                        QemuVersions.isLegacy() ? R.raw.common_nic_cards_291 : R.raw.common_nic_cards)));
                 break;
             case sparc:
             case sparc64:
@@ -79,8 +105,9 @@ public class ArchDefinitions {
      * through the legacy -vga option. Kept in sync with the x86 VGA list below.
      */
     private static final String[] VGA_DEVICE_MODELS = {
-            "ati-vga", "nvidia-quadro2", "virtio-gpu-pci", "virtio-vga",
-            "bochs-display", "secondary-vga", "ramfb"
+            "VGA", "cirrus-vga", "ati-vga", "vmvga", "nvidia-quadro2",
+            "virtio-gpu-pci", "virtio-vga", "bochs-display", "secondary-vga",
+            "ramfb"
     };
 
     /**
@@ -96,12 +123,51 @@ public class ArchDefinitions {
             {"ati-vga,model=rage128p", "ATI Rage128 Pro"},
             {"ati-vga,model=rv100", "ATI Radeon RV100 (3D)"},
             {"nvidia-quadro2", "NVIDIA Quadro2 Pro"},
+            {"vmvga,3d=off", "VMware SVGA II"},
+            {"vmvga", "VMware SVGA 3D"},
+            {"VGA", "Standard VGA (PCI)"},
     };
+
+    /**
+     * Whether this device can give the guest a working VMware SVGA 3D stack.
+     *
+     * <p>The 3D commands are translated to Vulkan by DXVK, which needs a
+     * Vulkan 1.3 driver with VK_KHR_maintenance5 and VK_EXT_robustness2. The
+     * stock Adreno driver on many phones reports 1.1 and cannot run it, so the
+     * adapter is hidden instead of offering a switch that would only produce a
+     * black screen. Adreno devices are exempt because Limbo ships Turnip
+     * (Mesa's open-source Adreno driver) for them; everything else has to rely
+     * on the system driver and is checked through the Vulkan feature flag.</p>
+     */
+    public static boolean isVmvgaAvailable(Context context) {
+        if (isAdrenoGpu())
+            return true;
+        return hasVulkan13(context);
+    }
+
+    /** True when the GPU is a Qualcomm Adreno (kgsl is its kernel driver). */
+    public static boolean isAdrenoGpu() {
+        return new java.io.File("/sys/class/kgsl/kgsl-3d0/gpu_model").exists()
+                || new java.io.File("/dev/kgsl-3d0").exists();
+    }
+
+    /** True when the <em>system</em> Vulkan driver advertises 1.3 or newer. */
+    public static boolean hasVulkan13(Context context) {
+        if (context == null || android.os.Build.VERSION.SDK_INT < 24)
+            return false;
+        return context.getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION,
+                0x403000);
+    }
 
     /** @return what the settings list should show for a stored adapter value. */
     public static String vgaDisplayName(String value) {
         if (value == null)
             return "";
+        // vmvga keeps its 3D/DX options as device properties, so every 3D
+        // variant ("vmvga", "vmvga,vgpu=11", ...) shares one list entry.
+        if (value.startsWith("vmvga,") && !value.equals("vmvga,3d=off"))
+            return "VMware SVGA 3D";
         for (String[] entry : VGA_DISPLAY_NAMES) {
             if (entry[0].equals(value))
                 return entry[1];
@@ -152,7 +218,42 @@ public class ArchDefinitions {
     public static final String BIOS_SEABIOS_X86_FILE = "bios.bin";
     public static final String BIOS_SEABIOS_X64_FILE = "bios-256k.bin";
 
+    // ---- ARM firmware (EFI) ----
+    /**
+     * ARM has no SeaBIOS. A virt machine boots either a kernel handed to QEMU
+     * on the command line, or an EFI firmware that then finds the bootloader
+     * inside the disk image. "None" is the first case and adds no firmware
+     * parameter at all, so -kernel/-initrd/-append keep working exactly as
+     * before.
+     */
+    public static final String BIOS_ARM_NONE = "None";
+    public static final String BIOS_ARM_EFI64 = "UEFI ARM64 (AAVMF)";
+    public static final String BIOS_ARM_EFI32 = "UEFI ARM32 (AAVMF32)";
+
+    /**
+     * EDK2 builds for the two ARM flavours. Both are 64 MiB pflash images and
+     * are shipped gzipped in assets/roms because that is a tenth of the size;
+     * VMExecutor unpacks one into the roms directory the first time it is
+     * selected.
+     *
+     * <p>The packed files use ".fdz" rather than ".gz": the Gradle asset
+     * merger silently gunzips every asset whose name ends in .gz and drops the
+     * suffix, which would put 192 MiB of unpacked firmware into every install
+     * whether the user ever selects EFI or not.</p>
+     */
+    public static final String ARM_EFI64_CODE_FILE = "edk2-aarch64-code.fd";
+    public static final String ARM_EFI32_CODE_FILE = "edk2-arm-code.fd";
+    /** Empty variable store, shared by both flavours. */
+    public static final String ARM_EFI_VARS_TEMPLATE = "edk2-arm-vars.fd";
+    /** Writable copies, one per flavour so they cannot trample each other. */
+    public static final String ARM_EFI64_VARS_FILE = "efi-vars-aarch64.fd";
+    public static final String ARM_EFI32_VARS_FILE = "efi-vars-arm.fd";
+    /** Suffix of the gzipped copies that ship in assets/roms. */
+    public static final String ARM_FIRMWARE_PACKED_SUFFIX = ".fdz";
+
     public static String[] getBiosValues() {
+        if (isArm())
+            return new String[]{BIOS_ARM_NONE, BIOS_ARM_EFI64, BIOS_ARM_EFI32};
         return new String[]{BIOS_AUTO, BIOS_SEABIOS_X86, BIOS_SEABIOS_X64, BIOS_OVMF_X64};
     }
 
@@ -162,6 +263,9 @@ public class ArchDefinitions {
         // ati-vga is split by its "model" property, so accept ati-vga,model=...
         if (value.equals("ati-vga") || value.startsWith("ati-vga,"))
             return true;
+        // vmvga carries its 3D/DX options as device properties.
+        if (value.equals("vmvga") || value.startsWith("vmvga,"))
+            return true;
         for (String model : VGA_DEVICE_MODELS) {
             if (model.equals(value))
                 return true;
@@ -169,10 +273,39 @@ public class ArchDefinitions {
         return false;
     }
 
+    /**
+     * Adapters offered for the ARM targets.
+     *
+     * <p>-vga is a PC-machine option: the machine instantiates the adapter in
+     * its own init(), and no ARM board calls pci_vga_init()/isa_vga_init().
+     * Passing -vga std to qemu-system-aarch64 only prints "A -vga option was
+     * passed but this machine type does not use that option; No VGA device has
+     * been created" and leaves the guest with no framebuffer at all, which is
+     * a black screen in Limbo. Every entry below is a device model that is
+     * instantiated explicitly with -device and lands on the PCI bus, which
+     * virt, versatilepb, vexpress and sbsa-ref all provide.</p>
+     */
+    private static final String[] ARM_VGA_VALUES = {
+            // virtio-gpu is what QEMU recommends for virt and has a driver in
+            // every modern ARM guest (Linux, EDK2, Windows on ARM).
+            "virtio-gpu-pci",
+            "VGA",
+            "cirrus-vga",
+            "bochs-display",
+            "ramfb",
+            "secondary-vga",
+            "ati-vga,model=rage128p",
+            "ati-vga,model=rv100",
+            "nvidia-quadro2",
+            "nographic"
+    };
+
     public static ArrayList<String> getVGAValues(Context context) {
+        if (isArm())
+            return new ArrayList<>(Arrays.asList(ARM_VGA_VALUES));
+
         ArrayList<String> vgaValues = new ArrayList<>();
         if (LimboApplication.arch == Config.Arch.x86 || LimboApplication.arch == Config.Arch.x86_64
-                || LimboApplication.arch == Config.Arch.arm || LimboApplication.arch == Config.Arch.arm64
                 || LimboApplication.arch == Config.Arch.ppc || LimboApplication.arch == Config.Arch.ppc64) {
             vgaValues.add("std");
         }
@@ -198,6 +331,18 @@ public class ArchDefinitions {
                 vgaValues.add("ati-vga,model=rv100");
                 // NV15 (GeForce2 GTS / Quadro2 Pro), contributed device model.
                 vgaValues.add("nvidia-quadro2");
+                // VMware SVGA 3D, the qemus/qemu-vmvga implementation. Full
+                // 2D command stack (rect/blit/glyph/cursor/offscreen) and a
+                // Vulkan-backed 3D renderer (DXVK). Only offered when the
+                // device can actually run the 3D path; the 3D switch and the
+                // DX level are machine settings, see VmvgaOptions.
+                if (isVmvgaAvailable(context)) {
+                    // Same device; the switch only selects whether the 3D
+                    // engine and its Direct3D level are offered. SVGA II is
+                    // 2D-only and only exposes the VRAM row.
+                    vgaValues.add("vmvga,3d=off");
+                    vgaValues.add("vmvga");
+                }
                 vgaValues.add("virtio-gpu-pci");
                 vgaValues.add("virtio-vga");
                 vgaValues.add("bochs-display");
@@ -209,10 +354,6 @@ public class ArchDefinitions {
         //override vga for sun4m (32bit) machines to cg3
         if (LimboApplication.arch == Config.Arch.sparc || LimboApplication.arch == Config.Arch.sparc64) {
             vgaValues.add("cg3");
-        }
-
-        if (LimboApplication.arch == Config.Arch.arm || LimboApplication.arch == Config.Arch.arm64) {
-            vgaValues.add("virtio-gpu-pci");
         }
 
         //XXX: some archs don't support vga on QEMU like SPARC64
@@ -232,10 +373,15 @@ public class ArchDefinitions {
     /**
      * Keyboard controller shown to the guest. "ps2" is the machine type's own
      * i8042 and emits no -device at all, mirroring how the mouse list works.
+     *
+     * <p>It is only offered for the PC targets. No ARM board builds an i8042
+     * (the aarch64 target has no ISA bus at all), so "ps2" there silently
+     * produced a guest with no keyboard; ARM only lists real device models.</p>
      */
     public static ArrayList<String> getKeyboardDeviceValues(Context context) {
         ArrayList<String> arrList = new ArrayList<>();
-        arrList.add("ps2");
+        if (!isArm())
+            arrList.add("ps2");
         arrList.add("usb-kbd");
         // Needs a guest-side virtio-input driver: built in on Linux, an extra
         // driver package on Windows. 2.9.1 has no virtio-input at all.
@@ -246,9 +392,17 @@ public class ArchDefinitions {
 
     public static ArrayList<String> getMouseValues(Context context) {
         ArrayList<String> arrList = new ArrayList<>();
-        arrList.add("ps2");
+        // Same reasoning as the keyboard list: ARM has no i8042 to fall back
+        // on, so the PC-only "ps2" entry is not shown there. The tablet goes
+        // first on ARM because it is also the value new machines get, and it
+        // is the one that maps the touch screen to the guest pointer 1:1.
+        if (!isArm())
+            arrList.add("ps2");
+        if (isArm())
+            arrList.add("usb-tablet" + " " + context.getString(R.string.fixesMouseParen));
         arrList.add("usb-mouse");
-        arrList.add("usb-tablet" + " " + context.getString(R.string.fixesMouseParen));
+        if (!isArm())
+            arrList.add("usb-tablet" + " " + context.getString(R.string.fixesMouseParen));
         // virtio input pairs behave like their USB counterparts but need a
         // guest-side virtio-input driver (in-tree on Linux, extra on Windows).
         // 2.9.1 has no virtio-input at all.
@@ -262,8 +416,14 @@ public class ArchDefinitions {
     public static ArrayList<String> getUIValues() {
         ArrayList<String> arrList = new ArrayList<>();
         arrList.add("VNC");
-        if (Config.enable_SDL)
+        if (Config.enable_SDL) {
+            // ldsp 只编进 11.x 引擎，2.9.1 选了也会被 VMExecutor 回落到 SDL，
+            // 所以老引擎下不摆这一项
+            if (!QemuVersions.isLegacy()) {
+                arrList.add(Config.UI_LIMBO_GL);
+            }
             arrList.add("SDL");
+        }
         return arrList;
     }
 
@@ -315,6 +475,10 @@ public class ArchDefinitions {
                 break;
             case arm:
             case arm64:
+                // "Default" keeps -M off the command line so QEMU picks its
+                // own default, which for both ARM flavours is "virt" - the
+                // only board that can boot a modern Linux image.
+                arrList.add("Default");
                 arrList.addAll(Arrays.asList(Installer.getAttrs(context, R.raw.arm_machine_types)));
                 break;
             case ppc:

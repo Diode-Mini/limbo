@@ -166,6 +166,10 @@
     <string name="faq">常见问题</string>
     <string name="open">打开</string>
     <string name="enableMTTCG">启用 MTTCG</string>
+    <string name="enableHenge">Henge 加速（ARM64）</string>
+    <string name="enableHengeWarning">Henge 是把 ARM64 指令直接交给宿主 CPU 执行的翻译器，比 TCG 快很多，但要求 64 位客户机、virt 机型和 GICv3。\n\n开启它会自动关闭 MTTCG；两个都不开时 Limbo 使用单线程 TCG。是否继续？</string>
+    <string name="hengeHelp">Henge 帮助</string>
+    <string name="hengeNeedsVirt">Henge 只能用于 virt 机型，请先在「机型」里选择 virt。</string>
     <string name="enableMTTCGWarning">警告！Limbo 下的 MTTCG 尚未充分测试。\n你的 Android 设备需要具备多核 CPU。如果不了解这是什么，请点「取消」。\n\n如果出现应用崩溃或卡死，请关闭此选项。是否继续？</string>
     <string name="mttcgHelp">MTTCG 帮助</string>
     <string name="failToCreateMachineDirError">无法创建虚拟机内部目录</string>
@@ -480,5 +484,39 @@
     <string name="couldNotLoadVersionInfo">无法读取版本信息：</string>
 
     <string name="label_bios">BIOS：</string>
+
+    <!-- 底部导航 -->
+    <string name="nav_vm">虚拟机</string>
+    <string name="nav_options">选项</string>
+    <string name="nav_about">关于</string>
+
+    <!-- 选项页 -->
+    <string name="options_group_machine">虚拟机</string>
+    <string name="options_group_image">系统镜像</string>
+    <string name="options_group_app">应用</string>
+    <string name="options_group_info">工具与信息</string>
+    <string name="options_need_stop">需先停止</string>
+    <string name="options_qemu_pick">选择 QEMU 版本</string>
+
+    <!-- 设置页 -->
+    <string name="app_settings">应用设置</string>
+    <string name="app_settings_summary">动画、屏幕、文件、VNC 与 QMP</string>
+
+    <!-- 关于页 -->
+    <string name="about_runtime">运行环境</string>
+    <string name="about_runtime_backend">QEMU 后端</string>
+    <string name="about_runtime_abi">架构</string>
+    <string name="about_runtime_android">Android</string>
+    <string name="about_project">项目</string>
+    <string name="about_source">源代码</string>
+    <string name="about_upstream">上游项目</string>
+    <string name="about_issues">反馈问题</string>
+    <string name="about_changelog">更新日志</string>
+    <string name="about_license">许可证</string>
+    <string name="about_help">帮助</string>
+    <string name="about_components">组件</string>
+    <string name="about_components_body">QEMU 11.1.3 与 2.9.1（GPLv2）、来自 qemus/qemu-vmvga 的 VMVGA 3D 设备（GPLv2）、SDL2 2.32.10（zlib）、glib 2.90.1（LGPLv2.1）、pixman 0.46.4（MIT）、libslirp 4.9.1（BSD）、libepoxy 1.5.10（MIT）、libffi 3.5.2（MIT）、PCRE2 10.49（BSD）、zlib 1.4（zlib）。对这些组件的修改以补丁形式随源代码一同发布。</string>
+
+    <!-- 显示后端 -->
 
 </resources>

@@ -37,8 +37,13 @@ NDK_BIN=$(shell sh $(LIMBO_JNI_ROOT)/build-qemu.sh --print-ndk-bin 2>/dev/null)
 TOOLCHAIN_BIN=$(LIMBO_JNI_ROOT)/.toolchain/bin
 CROSS_PREFIX=$(TOOLCHAIN_BIN)/aarch64-linux-android-
 QEMU_BUILD_DIR=$(LIMBO_JNI_ROOT)/qemu/build
+# Both system emulators come out of one build tree: the x86 module ships the
+# x86_64 library, the ARM module ships the aarch64 one, and each APK filters
+# the other out at packaging time.
 QEMU_TARGET=qemu-system-x86_64
+QEMU_TARGET_ARM=qemu-system-aarch64
 QEMU_SO=libqemu-system-x86_64.so
+QEMU_SO_ARM=libqemu-system-aarch64.so
 
 MESON_BUILD_GLIB=$(LIMBO_JNI_ROOT)/build-glib
 MESON_BUILD_PIXMAN=$(LIMBO_JNI_ROOT)/build-pixman
@@ -64,7 +69,8 @@ MESON_PIXMAN_FLAGS=$(MESON_COMMON) \
 # dlopen()s and drives through qemu_init()/qemu_main_loop().
 QEMU_CONFIGURE_FLAGS= \
 	--cross-prefix=$(CROSS_PREFIX) \
-	--target-list=x86_64-softmmu \
+	--target-list=x86_64-softmmu,aarch64-softmmu \
+	--enable-henge \
 	--cpu=aarch64 \
 	--disable-pie \
 	--enable-sdl \
@@ -84,7 +90,7 @@ QEMU_CONFIGURE_FLAGS= \
 	--disable-dbus-display \
 	--disable-guest-agent \
 	--extra-cflags="-fPIC -DSDL_MAIN_HANDLED -fno-semantic-interposition -O3 -mtune=cortex-a76 -fno-plt -fomit-frame-pointer" \
-	--extra-ldflags="-shared -Wl,-Bsymbolic-functions"
+	--extra-ldflags="-shared -Wl,-Bsymbolic-functions -flto-jobs=1"
 
 # ---------------------------------------------------------------------------
 # Install helpers
@@ -97,13 +103,26 @@ INSTALL_DEPS_LIBS=mkdir -p ../libs/$(APP_ABI_DIR) && \
 
 INSTALL_QEMU_LIB=cp -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET) \
 	../libs/$(APP_ABI_DIR)/$(QEMU_SO) && \
-	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/$(QEMU_SO)
+	cp -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET_ARM) \
+	../libs/$(APP_ABI_DIR)/$(QEMU_SO_ARM) && \
+	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/$(QEMU_SO) \
+	../libs/$(APP_ABI_DIR)/$(QEMU_SO_ARM) && \
+	if [ -f $(QEMU_BUILD_DIR)/accel/henge/libqemu-henge.so ]; then \
+	cp -f $(QEMU_BUILD_DIR)/accel/henge/libqemu-henge.so ../libs/$(APP_ABI_DIR)/libqemu-henge.so && \
+	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/libqemu-henge.so; fi
 
 # QEMU may not have been built yet (first "make ndk"), so never fail on it.
 INSTALL_QEMU_LIB_IF_BUILT=if [ -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET) ]; then \
 	cp -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET) ../libs/$(APP_ABI_DIR)/$(QEMU_SO) && \
 	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/$(QEMU_SO); \
-	else echo "qemu not built yet, skipping"; fi
+	else echo "qemu not built yet, skipping"; fi; \
+	if [ -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET_ARM) ]; then \
+	cp -f $(QEMU_BUILD_DIR)/$(QEMU_TARGET_ARM) ../libs/$(APP_ABI_DIR)/$(QEMU_SO_ARM) && \
+	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/$(QEMU_SO_ARM); \
+	else echo "qemu aarch64 not built yet, skipping"; fi; \
+	if [ -f $(QEMU_BUILD_DIR)/accel/henge/libqemu-henge.so ]; then \
+	cp -f $(QEMU_BUILD_DIR)/accel/henge/libqemu-henge.so ../libs/$(APP_ABI_DIR)/libqemu-henge.so && \
+	$(NDK_BIN)/llvm-strip --strip-unneeded ../libs/$(APP_ABI_DIR)/libqemu-henge.so; fi
 
 # ndk-build already emits into <project>/libs, which is src/main/libs
 
@@ -280,12 +299,17 @@ toolchain:
 
 config-qemu: qemu-src toolchain
 	cd $(LIMBO_JNI_ROOT)/qemu && $(QEMU_CONFIGURE_ENV) ./configure $(QEMU_CONFIGURE_FLAGS)
-	# ThinLTO: the TCG engine is a pile of small cross-file helpers, letting the
-	# linker inline them removes a measurable amount of call overhead.
-	cd $(QEMU_BUILD_DIR) && ./pyvenv/bin/meson configure . -Db_lto=true
+	# Full LTO over the whole tree, never ThinLTO and never "except this
+	# subsystem": emulation speed is the whole point of this build.
+	# debug=false only drops DWARF; it must stay off because a full-LTO link
+	# of this tree plus the Henge engine does not fit in the 8 GiB build
+	# container with debug info attached, and DWARF changes no generated code.
+	# The link needs ~7 GB, so nothing else may be running: see make_toolchain
+	# in build-qemu.sh.
+	cd $(QEMU_BUILD_DIR) && ./pyvenv/bin/meson configure . -Db_lto=true -Ddebug=false
 
 qemu: ndk config-qemu
-	ninja -C $(QEMU_BUILD_DIR) $(QEMU_TARGET)
+	ninja -C $(QEMU_BUILD_DIR) $(QEMU_TARGET) $(QEMU_TARGET_ARM)
 	$(INSTALL_DEPS_LIBS)
 	$(INSTALL_QEMU_LIB)
 	$(SYNC_LIBS_X86)

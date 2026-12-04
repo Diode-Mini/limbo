@@ -18,6 +18,9 @@ Copyright (C) Max Kastanas 2012
  */
 package com.max2idea.android.limbo.machine;
 
+import com.max2idea.android.limbo.main.Config;
+import com.max2idea.android.limbo.main.LimboApplication;
+import com.max2idea.android.limbo.main.LimboSettingsManager;
 import com.max2idea.android.limbo.main.ViewListener;
 
 import java.util.concurrent.ExecutorService;
@@ -116,10 +119,18 @@ public class Dispatcher implements ViewListener {
 
 
     private void changeUi(String ui) {
-        if (ui.equals("VNC"))
+        if ("VNC".equals(ui)) {
             getMachine().setEnableVNC(1);
-        else if (ui.equals("SDL"))
+        } else {
             getMachine().setEnableVNC(0);
+            // 「显示」下拉把后端也一起管了：选 Limbo GL 就走 ldsp，选 SDL 就走老后端。
+            // 数值存在全局设置里，和「设置 → 屏幕 → 显示后端」是同一个键。
+            LimboSettingsManager.setDisplayBackend(
+                    LimboApplication.getInstance(),
+                    Config.UI_LIMBO_GL.equals(ui)
+                            ? LimboSettingsManager.DISPLAY_BACKEND_LDSP
+                            : LimboSettingsManager.DISPLAY_BACKEND_SDL);
+        }
     }
 
     private void setCpuNum(int cpuNum) {
@@ -214,6 +225,9 @@ public class Dispatcher implements ViewListener {
                 break;
             case ENABLE_MTTCG:
                 getMachine().setEnableMTTCG((convertBoolean(property, value) ? 1 : 0));
+                break;
+            case ENABLE_HENGE:
+                getMachine().setEnableHenge((convertBoolean(property, value) ? 1 : 0));
                 break;
             case HOSTFWD:
                 getMachine().setHostFwd(convertString(property, value));

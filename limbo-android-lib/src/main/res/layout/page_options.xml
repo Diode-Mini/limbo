@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  底部导航第 2 页：选项。
+  这是原来标题栏右上角三点菜单的替代品——同一组动作，摊开成看得见的列表，
+  不用再去猜哪个图标是导出、哪个是导入。内容由 LimboActivity#refreshOptionsPage()
+  按运行状态填写（运行中禁用创建/删除/导入/导出，没有存盘状态就不显示"丢弃"）。
+-->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/options_scroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fadeScrollbars="false">
+
+    <LinearLayout
+        android:id="@+id/options_content"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="15dp" />
+</androidx.core.widget.NestedScrollView>

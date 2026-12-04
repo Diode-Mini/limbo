@@ -1,0 +1,105 @@
+--- a/accel/henge/meson.build
++++ b/accel/henge/meson.build
+@@ -57,12 +57,14 @@
+     ),
+     include_directories: henge_engine_inc,
+     c_args: henge_engine_args,
++    pic: true,
+   )
+ 
+   henge_mmu_lib = static_library('henge-mmu',
+     files('engine/core/mmu.c'),
+     include_directories: henge_engine_inc,
+     c_args: henge_engine_args + ['-mgeneral-regs-only'],
++    pic: true,
+   )
+ 
+   # sourceset.add() takes files, generated files and Dependency objects, not
+@@ -75,16 +77,35 @@
+   # assembler, so keep it empty.
+   henge_asm_lib = static_library('henge-asm',
+     files('engine/host/enter_elf.S'),
++    pic: true,
+   )
+ 
++  # The engine goes into the emulator itself, not into a library of its own:
++  # the whole point of this accelerator is speed, and one link unit means one
++  # full-LTO module where accel/henge and the QEMU hot path are optimised
++  # together.  (An earlier version linked it separately to give it its own LTO
++  # pass; that costs cross-boundary inlining for no gain -- the engine's
++  # bitcode is under half a megabyte, so it does not move the link's memory
++  # footprint either.)
++  henge_deps = [dependency('threads')]
++
++  # engine/core/memop.c does 16-byte compare-and-swap (the exclusive monitor's
++  # STXP/CASP path works on register pairs), which is __atomic_*_16 --
++  # a libatomic call on aarch64, not an inline ldxp/stxp sequence, because
++  # 16-byte atomics are not lock-free at every -march.  QEMU itself never
++  # needs libatomic, so nothing else in the tree pulls it in.
++  #
++  # The Android NDK ships no libatomic: its compiler-rt builtins archive
++  # already provides __atomic_load/store/compare_exchange_16, so the lookup is
++  # optional and the symbols come from the default link instead.
++  henge_libatomic = cc.find_library('atomic', required: false)
++  if henge_libatomic.found()
++    henge_deps += henge_libatomic
++  endif
++
+   henge_ss.add(declare_dependency(
+     link_with: [henge_engine_lib, henge_mmu_lib, henge_asm_lib],
+-    # engine/core/memop.c does 16-byte compare-and-swap (the exclusive monitor's
+-    # STXP/CASP path works on register pairs), which is __atomic_*_16 --
+-    # a libatomic call on aarch64, not an inline ldxp/stxp sequence, because
+-    # 16-byte atomics are not lock-free at every -march.  QEMU itself never
+-    # needs libatomic, so nothing else in the tree pulls it in.
+-    dependencies: cc.find_library('atomic'),
++    dependencies: henge_deps,
+   ))
+ endif
+ 
+--- a/accel/henge/henge-accel.c
++++ b/accel/henge/henge-accel.c
+@@ -981,9 +981,18 @@
+      */
+     hv_engine_set_external(h->m, 1);
+ 
+-    /* 翻权威原型（env 门控）：引擎 GIC 作为权威，QEMU GIC 只收设备 IRQ 当输入。 */
+-    if (getenv("HENGE_GIC_AUTHORITY")) {
+-        henge_auth_setup_engine(h->m);
++    /* 翻权威原型（env 门控）：引擎 GIC 作为权威，QEMU GIC 只收设备 IRQ 当输入。
++     *
++     * 上游把这里做成 env 开关，默认关闭；docs/VERDICT.md 的目标形态是
++     * 「-accel henge + HENGE_GIC_AUTHORITY=1」，A1–A6 全绿也是在这个形态下
++     * 取得的（QEMU GIC 与引擎 GIC 同时写线时才需要 shadow 对账）。Limbo 没有
++     * 给用户传 env 的入口，所以默认打开，保留 HENGE_GIC_AUTHORITY=0 作为诊断
++     * 用的回退开关。 */
++    {
++        const char *auth = getenv("HENGE_GIC_AUTHORITY");
++        if (!auth || (strcmp(auth, "0") != 0 && strcmp(auth, "off") != 0)) {
++            henge_auth_setup_engine(h->m);
++        }
+     }
+ 
+     qemu_register_reset(henge_reset, h);
+--- a/accel/henge/engine/host/jit_region_linux.c
++++ b/accel/henge/engine/host/jit_region_linux.c
+@@ -13,6 +13,19 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
++/*
++ * bionic only declares memfd_create() from API 30 on, while the syscall itself
++ * has been there since kernel 3.17 and this app is built for API 29. Go
++ * through syscall() on those NDKs instead of dropping the split mapping.
++ */
++#if defined(__ANDROID__) && (!defined(__ANDROID_API__) || __ANDROID_API__ < 30)
++#include <linux/memfd.h>
++#include <sys/syscall.h>
++static int memfd_create(const char *name, unsigned int flags) {
++    return (int)syscall(__NR_memfd_create, name, flags);
++}
++#endif
++
+ #ifndef MAP_ANONYMOUS
+ #define MAP_ANONYMOUS MAP_ANON
+ #endif

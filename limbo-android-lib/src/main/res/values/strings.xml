@@ -167,6 +167,10 @@
     <string name="faq">FAQ</string>
     <string name="open">Open</string>
     <string name="enableMTTCG">Enable MTTCG</string>
+    <string name="enableHenge">Henge (ARM64)</string>
+    <string name="enableHengeWarning">Henge is an ARM64-to-ARM64 translator that runs the guest directly on the host CPU. It is much faster than TCG, but it needs a 64-bit guest, the virt machine and GICv3.\n\nEnabling it turns MTTCG off; with both off Limbo falls back to single-threaded TCG. Continue?</string>
+    <string name="hengeHelp">Henge Help</string>
+    <string name="hengeNeedsVirt">Henge only works with the virt machine type. Pick virt in Machine Type first.</string>
     <string name="enableMTTCGWarning">Warning! Enabling MTTCG under Limbo is not fully tested. \nYou need to have an Android Devices with multi core CPU. If you don\'t know what this is press Cancel.\n\nIf you experience app crashing or freezing disable this option. Do you want to continue?</string>
     <string name="mttcgHelp">MTTCG Help</string>
     <string name="failToCreateMachineDirError">Could not create internal machine directory</string>
@@ -432,6 +436,10 @@
     <string name="tab_graphics">Graphics</string>
     <string name="label_video_display">Video Display: </string>
     <string name="label_vga_memory">Video Memory: </string>
+    <string name="label_vmvga_3d">3D acceleration</string>
+    <string name="label_vmvga_vgpu">Direct3D version</string>
+    <string name="enableKVM">KVM</string>
+    <string name="kvmOverridesHenge">KVM is enabled; Henge will not run until KVM is turned off.</string>
     <string name="label_microphone">Microphone: </string>
     <string name="microphone_permission_denied">Microphone permission was denied, so the guest gets no microphone. You can grant it later from Android settings.</string>
     <string name="label_network">Network: </string>
@@ -480,5 +488,59 @@
     <string name="couldNotLoadVersionInfo">Could not load version information: </string>
 
     <string name="label_bios">BIOS:\u0020</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_vm">Virtual Machine</string>
+    <string name="nav_options">Options</string>
+    <string name="nav_about">About</string>
+
+    <!-- Options page -->
+    <string name="options_group_machine">Virtual machine</string>
+    <string name="options_group_image">System images</string>
+    <string name="options_group_app">Application</string>
+    <string name="options_group_info">Tools &amp; info</string>
+    <string name="options_need_stop">Stop the VM first</string>
+    <string name="options_qemu_pick">Choose QEMU version</string>
+
+    <!-- Settings page -->
+    <string name="app_settings">App settings</string>
+    <string name="app_settings_summary">Animations, screen, files, VNC and QMP</string>
+
+    <!-- About page -->
+    <string name="about_runtime">Runtime</string>
+    <string name="about_runtime_backend">QEMU backend</string>
+    <string name="about_runtime_abi">Architecture</string>
+    <string name="about_runtime_android">Android</string>
+    <string name="about_project">Project</string>
+    <string name="about_source">Source code</string>
+    <string name="about_upstream">Upstream project</string>
+    <string name="about_issues">Report an issue</string>
+    <string name="about_changelog">Changelog</string>
+    <string name="about_license">License</string>
+    <string name="about_help">Help</string>
+    <string name="about_components">Components</string>
+    <string name="about_components_body">QEMU 11.1.3 and 2.9.1 (GPLv2), the VMVGA 3D device from qemus/qemu-vmvga (GPLv2), SDL2 2.32.10 (zlib), glib 2.90.1 (LGPLv2.1), pixman 0.46.4 (MIT), libslirp 4.9.1 (BSD), libepoxy 1.5.10 (MIT), libffi 3.5.2 (MIT), PCRE2 10.49 (BSD), zlib 1.4 (zlib). Modifications to these components are published as patches in the source repository.</string>
+
+    <!-- Display backend -->
+
+    <!-- GPU driver manager -->
+    <string name="driver_manager">驱动管理</string>
+    <string name="cat_gpu">GPU</string>
+    <string name="driver_settings_title">GPU 驱动</string>
+    <string name="driver_settings_summary">管理系统驱动、内置 Turnip 和导入的 AdrenoTools 驱动</string>
+    <string name="driver_get">获取</string>
+    <string name="driver_install">安装</string>
+    <string name="driver_delete">删除驱动</string>
+    <string name="driver_delete_confirm">确定删除「%1$s」？驱动文件会从本机移除。</string>
+    <string name="driver_importing">正在导入驱动…</string>
+    <string name="driver_imported">已导入：%1$s</string>
+    <string name="driver_import_failed">导入失败：%1$s</string>
+    <string name="driver_no_file_picker">没有可用的文件选择器</string>
+    <string name="driver_no_browser">没有可用的浏览器</string>
+    <string name="driver_unusable_title">无法使用该驱动</string>
+    <string name="driver_unusable_message">这个驱动缺少 vmvga 需要的 Vulkan 扩展，请选择 Mesa Turnip 或兼容的导入驱动。</string>
+    <string name="driver_unsupported_system">系统驱动缺少 vmvga 需要的 Vulkan 扩展</string>
+    <string name="driver_imported_unusable">已导入，但检测不通过：%1$s</string>
+    <string name="driver_system_fallback">系统驱动不满足 vmvga 要求，已切回内置驱动</string>
 
 </resources>

@@ -41,7 +41,6 @@ import android.view.Display;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
-import android.view.SubMenu;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.View.OnClickListener;
@@ -65,6 +64,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.widget.NestedScrollView;
 
+import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.dialog.DialogUtils;
 import com.max2idea.android.limbo.files.FileInstaller;
@@ -87,6 +87,7 @@ import com.max2idea.android.limbo.machine.MachineImporter;
 import com.max2idea.android.limbo.machine.MachineInterface;
 import com.max2idea.android.limbo.machine.MachineProperty;
 import com.max2idea.android.limbo.machine.VgaMemory;
+import com.max2idea.android.limbo.machine.VmvgaOptions;
 import com.max2idea.android.limbo.jni.VMExecutor;
 import com.max2idea.android.limbo.network.NetworkUtils;
 import com.max2idea.android.limbo.toast.ToastUtils;
@@ -108,6 +109,8 @@ public class LimboActivity extends AppCompatActivity
         MachineController.OnEventListener, Observer {
 
     private static final String TAG = "LimboActivity";
+    /** 底部导航当前页，只用于 onSaveInstanceState/onCreate 之间传递。 */
+    private static final String STATE_PAGE = "limbo:page";
 
     private static final int HELP = 0;
     private static final int QUIT = 1;
@@ -124,8 +127,6 @@ public class LimboActivity extends AppCompatActivity
     private static final int TOOLS = 14;
     private static final int IMPORT_BIOS_FILE = 15;
     private static final int QEMU_VERSION_MENU = 16;
-    private static final int QEMU_ITEM_11 = 17;
-    private static final int QEMU_ITEM_29 = 18;
 
     // disk mapping
     private static final Hashtable<FileType, DiskInfo> diskMapping = new Hashtable<>();
@@ -190,6 +191,12 @@ public class LimboActivity extends AppCompatActivity
     private CheckBox mDisableACPI;
     private CheckBox mDisableHPET;
     private CheckBox mEnableMTTCG;
+    private CheckBox mEnableHenge;
+    private LinearLayout mHengeLayout;
+    private CheckBox mEnableKvm;
+    private LinearLayout mKvmLayout;
+    private Spinner mVmvgaVgpu;
+    private View mVmvgaVgpuRow;
     private Spinner mUsbController;
     private Spinner mKeyboard;
     private Spinner mKeyboardDevice;
@@ -225,6 +232,8 @@ public class LimboActivity extends AppCompatActivity
 
     //layouts
     private NestedScrollView mScrollView;
+    private BottomNavigationView mBottomNav;
+    private int mPendingPage = R.id.nav_vm;
     private boolean firstMTTCGCheck;
     private ViewListener viewListener;
 
@@ -559,12 +568,21 @@ public class LimboActivity extends AppCompatActivity
                 String label = (String) ((ArrayAdapter<?>) mVGAConfig.getAdapter()).getItem(position);
                 // The list shows names like "ATI Rage 128 Pro"; the database
                 // keeps the value QEMU understands.
-                String vgacfg = ArchDefinitions.vgaValueOfDisplay(label);
+                String vgacfg;
+                if ("VMware SVGA 3D".equals(label)
+                        && VmvgaOptions.isVmvga(getMachine().getVga())) {
+                    // Keep the Direct3D level the user already picked; the
+                    // list entry itself only means "3D on".
+                    vgacfg = VmvgaOptions.set3d(getMachine().getVga(), true);
+                } else {
+                    vgacfg = ArchDefinitions.vgaValueOfDisplay(label);
+                }
                 notifyFieldChange(MachineProperty.VGA, vgacfg);
                 // Each adapter accepts a different set of sizes, and Machine
                 // drops a size the new adapter cannot take, so rebuild the row
                 // from the state it settled on.
                 setupVgaMemory(vgacfg, getMachine().getVgaMemory());
+                setupVmvgaRows(vgacfg);
             }
 
             public void onNothingSelected(AdapterView<?> parentView) {
@@ -674,6 +692,20 @@ public class LimboActivity extends AppCompatActivity
         mAppend.setOnClickListener(resetClickListener);
         mHOSTFWD.setOnClickListener(resetClickListener);
         mExtraParams.setOnClickListener(resetClickListener);
+        mEnableKvm.setOnCheckedChangeListener(new OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
+                if (getMachine() == null)
+                    return;
+                notifyFieldChange(MachineProperty.ENABLE_KVM, isChecked);
+                // KVM and Henge both own the vCPU threads. The executor lets
+                // KVM win while this switch is on, so tell the user instead of
+                // leaving a Henge tick that silently does nothing.
+                if (isChecked && mEnableHenge != null && mEnableHenge.isChecked()) {
+                    ToastUtils.toastLong(LimboActivity.this,
+                            getString(R.string.kvmOverridesHenge));
+                }
+            }
+        });
         mEnableMTTCG.setOnCheckedChangeListener(new OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
                 if (getMachine() == null)
@@ -682,6 +714,21 @@ public class LimboActivity extends AppCompatActivity
                     promptEnableMTTCG();
                 } else {
                     notifyFieldChange(MachineProperty.ENABLE_MTTCG, isChecked);
+                }
+            }
+        });
+
+        // Henge brings its own vCPU threads and its own GIC, so it replaces
+        // TCG entirely. The two switches are kept mutually exclusive here; the
+        // executor also treats Henge as the higher priority as a backstop.
+        mEnableHenge.setOnCheckedChangeListener(new OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton viewButton, boolean isChecked) {
+                if (getMachine() == null)
+                    return;
+                if (isChecked) {
+                    promptEnableHenge();
+                } else {
+                    notifyFieldChange(MachineProperty.ENABLE_HENGE, isChecked);
                 }
             }
         });
@@ -759,6 +806,10 @@ public class LimboActivity extends AppCompatActivity
     private void promptEnableMTTCG() {
         DialogInterface.OnClickListener okListener = new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface dialog, int which) {
+                // MTTCG and Henge are two different vCPU-thread providers:
+                // keep exactly one of them on.
+                if (mEnableHenge.isChecked())
+                    mEnableHenge.setChecked(false);
                 notifyFieldChange(MachineProperty.ENABLE_MTTCG, true);
             }
         };
@@ -782,6 +833,47 @@ public class LimboActivity extends AppCompatActivity
                 16, false, getString(android.R.string.ok), okListener,
                 getString(android.R.string.cancel)
                 , cancelListener, getString(R.string.mttcgHelp), helpListener);
+    }
+
+    private void promptEnableHenge() {
+        DialogInterface.OnClickListener okListener = new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface dialog, int which) {
+                // Henge owns a GICv3 and models EL0/EL1 only: it can drive
+                // virt and nothing else. Say so instead of starting a VM that
+                // QEMU would abort on.
+                String machineType = getMachine().getMachineType();
+                if (machineType != null && !machineType.equals("Default")
+                        && !machineType.startsWith("virt")) {
+                    ToastUtils.toastLong(LimboActivity.this, getString(R.string.hengeNeedsVirt));
+                    mEnableHenge.setChecked(false);
+                    return;
+                }
+                // Henge is a replacement for TCG, not an addition to it.
+                if (mEnableMTTCG.isChecked())
+                    mEnableMTTCG.setChecked(false);
+                notifyFieldChange(MachineProperty.ENABLE_HENGE, true);
+            }
+        };
+        DialogInterface.OnClickListener cancelListener =
+                new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        notifyFieldChange(MachineProperty.ENABLE_HENGE, false);
+                        mEnableHenge.setChecked(false);
+                    }
+                };
+        DialogInterface.OnClickListener helpListener =
+                new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        mEnableHenge.setChecked(false);
+                        notifyFieldChange(MachineProperty.ENABLE_HENGE, false);
+                        LimboActivityCommon.goToURL(LimboActivity.this, Config.faqLink);
+                    }
+                };
+        DialogUtils.UIAlert(LimboActivity.this, getString(R.string.enableHenge),
+                getString(R.string.enableHengeWarning),
+                16, false, getString(android.R.string.ok), okListener,
+                getString(android.R.string.cancel)
+                , cancelListener, getString(R.string.hengeHelp), helpListener);
     }
 
     private void promptMultiCPU(final String cpuNum) {
@@ -1006,6 +1098,7 @@ public class LimboActivity extends AppCompatActivity
         mDisableACPI.setOnCheckedChangeListener(null);
         mDisableHPET.setOnCheckedChangeListener(null);
         mEnableMTTCG.setOnCheckedChangeListener(null);
+        mEnableHenge.setOnCheckedChangeListener(null);
         mHDA.setOnItemSelectedListener(null);
         mHDB.setOnItemSelectedListener(null);
         mHDC.setOnItemSelectedListener(null);
@@ -1016,6 +1109,10 @@ public class LimboActivity extends AppCompatActivity
         mInitrd.setOnItemSelectedListener(null);
         mAppend.setOnFocusChangeListener(null);
         mVGAConfig.setOnItemSelectedListener(null);
+        if (mEnableKvm != null)
+            mEnableKvm.setOnCheckedChangeListener(null);
+        if (mVmvgaVgpu != null)
+            mVmvgaVgpu.setOnItemSelectedListener(null);
         mSoundCard.setOnItemSelectedListener(null);
         mMicrophone.setOnCheckedChangeListener(null);
         mNetConfig.setOnItemSelectedListener(null);
@@ -1031,6 +1128,10 @@ public class LimboActivity extends AppCompatActivity
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            // 旋转/重建后回到原来那一页，而不是每次都跳回"虚拟机"
+            mPendingPage = savedInstanceState.getInt(STATE_PAGE, R.id.nav_vm);
+        }
         setupAppEnvironment();
         clearNotifications();
         setupStrictMode();
@@ -1042,6 +1143,8 @@ public class LimboActivity extends AppCompatActivity
         populateAttributesUI();
         checkFirstLaunch();
         setupToolbar();
+        setupBottomNav();
+        setupAboutPage();
         checkUpdate();
         FileUtils.startLogging();
         checkLog();
@@ -1231,18 +1334,25 @@ public class LimboActivity extends AppCompatActivity
     private void checkLog() {
         Thread t = new Thread(new Runnable() {
             public void run() {
-                if (LimboSettingsManager.getExitCode(LimboActivity.this) != Config.EXIT_SUCCESS) {
-                    if (MachineController.getInstance().isRunning())
-                        LimboSettingsManager.setExitCode(LimboActivity.this, Config.EXIT_UNKNOWN);
-                    else
-                        LimboSettingsManager.setExitCode(LimboActivity.this, Config.EXIT_SUCCESS);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            com.max2idea.android.limbo.log.Logger.promptShowLog(LimboActivity.this);
-                        }
-                    });
+                if (LimboSettingsManager.getExitCode(LimboActivity.this) == Config.EXIT_SUCCESS) {
+                    return;
                 }
+                /* The "unknown" code is set right before QEMU starts and is
+                 * only replaced once QEMU has really stopped.  Popping up
+                 * "last run failed" while the machine is still alive is a
+                 * false alarm - and it fired every single time a guest
+                 * shutdown brought the user back to this activity, because
+                 * the VM was still tearing down at that point. */
+                if (MachineController.getInstance().isRunning()) {
+                    return;
+                }
+                LimboSettingsManager.setExitCode(LimboActivity.this, Config.EXIT_SUCCESS);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        com.max2idea.android.limbo.log.Logger.promptShowLog(LimboActivity.this);
+                    }
+                });
             }
         });
         t.start();
@@ -1296,13 +1406,345 @@ public class LimboActivity extends AppCompatActivity
 
         final ActionBar ab = getSupportActionBar();
         if (ab != null) {
-            ab.setHomeAsUpIndicator(R.drawable.limbo);
+            // 底部导航接管了"我在哪"和"怎么回去"，左上角再挂一个返回箭头就是假的：
+            // 它没有上一级可回。保留图标当 logo，把 up 关掉。
+            ab.setLogo(R.drawable.limbo);
             ab.setDisplayShowHomeEnabled(true);
-            ab.setDisplayHomeAsUpEnabled(true);
-            ab.setDisplayShowCustomEnabled(true);
+            ab.setDisplayHomeAsUpEnabled(false);
             ab.setDisplayShowTitleEnabled(true);
             ab.setTitle(R.string.app_name);
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // 底部导航：虚拟机 / 选项 / 关于
+    // ---------------------------------------------------------------------
+
+    private void setupBottomNav() {
+        mBottomNav = findViewById(R.id.bottom_nav);
+        if (mBottomNav == null) {
+            return;
+        }
+        mBottomNav.setOnItemSelectedListener(new BottomNavigationView.OnItemSelectedListener() {
+            @Override
+            public boolean onNavigationItemSelected(MenuItem item) {
+                showPage(item.getItemId(), true);
+                return true;
+            }
+        });
+        // 先把页铺好再选中：setSelectedItemId 在值没变时不会回调监听器
+        // （首次进来恒为 nav_vm），只靠它会让另外两页留在初始可见状态叠在下面。
+        showPage(mPendingPage, false);
+        mBottomNav.setSelectedItemId(mPendingPage);
+    }
+
+    /**
+     * 切到某一页，其余两页设 GONE。
+     *
+     * <p>三页都在同一棵视图树里，GONE 的页不参与测量和绘制，所以切换没有额外开销；
+     * 反过来，LimboActivity 那四百多个 findViewById 全都不用改。</p>
+     */
+    private void showPage(int itemId, boolean animate) {
+        // 切页前把正在编辑的输入框收起来，否则它一路 GONE 下去，
+        // 失焦回调不一定来得及把文本写回 Machine
+        savePendingEditText();
+        View[] pages = {findViewById(R.id.scroll_view),
+                findViewById(R.id.options_scroll),
+                findViewById(R.id.about_scroll)};
+        int target = 0;
+        int title = R.string.app_name;
+        if (itemId == R.id.nav_options) {
+            target = 1;
+            title = R.string.nav_options;
+            // 选项页的状态跟着虚拟机走，每次进来重铺一遍最省心
+            refreshOptionsPage();
+        } else if (itemId == R.id.nav_about) {
+            target = 2;
+            title = R.string.nav_about;
+        }
+        for (int i = 0; i < pages.length; i++) {
+            View page = pages[i];
+            if (page == null) {
+                continue;
+            }
+            boolean visible = i == target;
+            int was = page.getVisibility();
+            page.setVisibility(visible ? View.VISIBLE : View.GONE);
+            if (visible && was != View.VISIBLE && animate) {
+                Motion.pageIn(page);
+            }
+        }
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setTitle(title);
+        }
+        mPendingPage = itemId;
+    }
+
+    // ---------------------------------------------------------------------
+    // 选项页：原标题栏右上角三点菜单的列表版
+    // ---------------------------------------------------------------------
+
+    /**
+     * 按当前运行状态重建选项页。
+     *
+     * <p>三点菜单是每次展开时由 onPrepareOptionsMenu 现搭的，菜单项随运行状态
+     * 增删；换成页面之后没有"展开"这个时机了，所以在切页和状态变化时主动重建：
+     * 运行中把创建/删除/导入/导出置灰，没有存盘状态就不显示"丢弃已保存状态"。</p>
+     */
+    private void refreshOptionsPage() {
+        LinearLayout content = findViewById(R.id.options_content);
+        if (content == null) {
+            return;
+        }
+        content.removeAllViews();
+
+        boolean running = MachineController.getInstance().isRunning();
+        Machine machine = getMachine();
+        boolean paused = machine != null && machine.getPaused() == 1;
+
+        LinearLayout vm = addOptionGroup(content, R.string.options_group_machine);
+        addOptionRow(vm, CREATE, R.string.CreateMachine, running);
+        addOptionRow(vm, DELETE, R.string.DeleteMachine, running);
+        addOptionRow(vm, EXPORT, R.string.ExportMachines, running);
+        addOptionRow(vm, IMPORT, R.string.ImportMachines, running);
+        if (paused && !running) {
+            addOptionRow(vm, DISCARD_VM_STATE, R.string.DiscardSavedState, false);
+        }
+
+        LinearLayout image = addOptionGroup(content, R.string.options_group_image);
+        addOptionRow(image, INSTALL, R.string.InstallRoms, false);
+        addOptionRow(image, IMPORT_BIOS_FILE, R.string.ImportBIOSFile, false);
+
+        LinearLayout app = addOptionGroup(content, R.string.options_group_app);
+        addOptionRow(app, SETTINGS, R.string.app_settings, false);
+        addOptionRow(app, QEMU_VERSION_MENU, R.string.qemuVersion,
+                QemuVersions.current(), false);
+
+        LinearLayout info = addOptionGroup(content, R.string.options_group_info);
+        addOptionRow(info, TOOLS, R.string.advancedTools, false);
+        addOptionRow(info, VIEWLOG, R.string.ViewLog, false);
+        addOptionRow(info, HELP, R.string.help, false);
+        addOptionRow(info, CHANGELOG, R.string.Changelog, false);
+        addOptionRow(info, LICENSE, R.string.License, false);
+
+        // 退出单独一张卡：它会直接结束进程，不该跟"查看日志"挨着
+        LinearLayout quit = addOptionGroup(content, 0);
+        View quitRow = addOptionRow(quit, QUIT, R.string.Exit, false);
+        TextView quitTitle = quitRow.findViewById(R.id.option_row_title);
+        if (quitTitle != null) {
+            quitTitle.setTextColor(getResources().getColor(R.color.md_error));
+        }
+    }
+
+    /** 一组选项：卡片 + 可选的小标题。titleRes 传 0 表示不加标题。 */
+    private LinearLayout addOptionGroup(LinearLayout content, int titleRes) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.border);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(12);
+        card.setLayoutParams(lp);
+
+        if (titleRes != 0) {
+            TextView header = new TextView(this);
+            header.setText(titleRes);
+            header.setTextSize(12);
+            header.setTextColor(getResources().getColor(R.color.md_on_surface_variant));
+            header.setPadding(dp(12), dp(12), dp(12), dp(2));
+            card.addView(header);
+        }
+        content.addView(card);
+        return card;
+    }
+
+    private View addOptionRow(LinearLayout group, int action, int titleRes, boolean locked) {
+        return addOptionRow(group, action, titleRes, null, locked);
+    }
+
+    /**
+     * 选项页的一行。
+     *
+     * @param action 菜单动作常量（CREATE/DELETE/...），点击时交给 {@link #handleMenuAction}
+     * @param value  右侧灰字，比如 QEMU 版本号的当前值
+     * @param locked 运行中不可用的动作：置灰，右侧标明"需先停止"
+     */
+    private View addOptionRow(LinearLayout group, int action, int titleRes,
+                              CharSequence value, boolean locked) {
+        // 同一张卡片里，行与行之间画一条浅分隔线
+        if (group.getChildCount() > 1) {
+            View divider = new View(this);
+            divider.setBackgroundColor(getResources().getColor(R.color.md_card_stroke));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+            dlp.leftMargin = dp(16);
+            dlp.rightMargin = dp(16);
+            divider.setLayoutParams(dlp);
+            group.addView(divider);
+        }
+
+        View row = getLayoutInflater().inflate(R.layout.option_row, group, false);
+        TextView title = row.findViewById(R.id.option_row_title);
+        if (title != null) {
+            title.setText(titleRes);
+        }
+        TextView valueView = row.findViewById(R.id.option_row_value);
+        if (valueView != null) {
+            if (value != null) {
+                valueView.setText(value);
+            }
+            if (locked) {
+                valueView.setText(R.string.options_need_stop);
+            }
+        }
+        row.setEnabled(!locked);
+        row.setAlpha(locked ? 0.45f : 1f);
+        final int target = action;
+        row.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                handleMenuAction(target);
+            }
+        });
+        group.addView(row);
+        return row;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    /** 原三点菜单的动作分发，现在由选项页的行调用。 */
+    private void handleMenuAction(int action) {
+        if (action == INSTALL) {
+            Installer.installFiles(this, true);
+        } else if (action == DELETE) {
+            promptDeleteMachine();
+        } else if (action == DISCARD_VM_STATE) {
+            promptDiscardVMState();
+        } else if (action == CREATE) {
+            promptMachineName(this);
+        } else if (action == SETTINGS) {
+            showSettings();
+        } else if (action == QEMU_VERSION_MENU) {
+            promptQemuVersion();
+        } else if (action == TOOLS) {
+            LimboActivityCommon.goToURL(this, Config.toolsLink);
+        } else if (action == EXPORT) {
+            MachineExporter.promptExport(this);
+        } else if (action == IMPORT) {
+            MachineImporter.promptImportMachines(this);
+        } else if (action == IMPORT_BIOS_FILE) {
+            BIOSImporter.promptImportBIOSFile(this);
+        } else if (action == HELP) {
+            Help.showHelp(this);
+        } else if (action == VIEWLOG) {
+            Logger.viewLimboLog(LimboActivity.this);
+        } else if (action == CHANGELOG) {
+            LimboActivityCommon.showChangelog(LimboActivity.this);
+        } else if (action == LICENSE) {
+            promptLicense();
+        } else if (action == QUIT) {
+            exit();
+        }
+    }
+
+    /** QEMU 后端二选一。两个 native 库都在进程里映射着，切换必须重启进程。 */
+    private void promptQemuVersion() {
+        // 2.9.1 only ships qemu-system-x86_64, so an ARM front end has exactly
+        // one choice.  Offering the other one here would only produce a dead
+        // library load at start time.
+        final String[] versions = QemuVersions.supportsArch(LimboApplication.arch)
+                ? new String[]{Config.QEMU_VERSION_11, Config.QEMU_VERSION_29}
+                : new String[]{Config.QEMU_VERSION_11};
+        int checked = QemuVersions.isLegacy() ? 1 : 0;
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.options_qemu_pick)
+                .setSingleChoiceItems(versions, checked, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        switchQemuVersion(versions[which]);
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void setupAboutPage() {
+        TextView version = findViewById(R.id.about_version);
+        if (version != null) {
+            String name = LimboApplication.getLimboVersionString();
+            version.setText(name == null ? "" : name);
+        }
+        TextView backend = findViewById(R.id.about_backend);
+        if (backend != null) {
+            backend.setText(QemuVersions.current());
+        }
+        TextView abi = findViewById(R.id.about_abi);
+        if (abi != null) {
+            String[] abis = Build.SUPPORTED_64_BIT_ABIS;
+            abi.setText(abis != null && abis.length > 0 ? abis[0] : Build.CPU_ABI);
+        }
+        TextView android = findViewById(R.id.about_android);
+        if (android != null) {
+            android.setText(Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+        }
+
+        bindAboutRow(R.id.about_row_source, R.string.about_source, "Diode-Mini/limbo",
+                Config.sourceLink);
+        bindAboutRow(R.id.about_row_upstream, R.string.about_upstream, "limboemu/limbo",
+                Config.upstreamLink);
+        bindAboutRow(R.id.about_row_issues, R.string.about_issues, null, Config.issuesLink);
+        bindAboutRow(R.id.about_row_changelog, R.string.about_changelog, null, null);
+        bindAboutRow(R.id.about_row_license, R.string.about_license, "GPLv2", null);
+        bindAboutRow(R.id.about_row_help, R.string.about_help, null, null);
+    }
+
+    /**
+     * 绑定关于页的一行：标题、右侧灰字、点击动作。
+     *
+     * @param url 非空时打开浏览器；为空则按 rowId 走本地动作
+     */
+    private void bindAboutRow(int rowId, int titleRes, String value, final String url) {
+        View row = findViewById(rowId);
+        if (row == null) {
+            return;
+        }
+        TextView title = row.findViewById(R.id.about_row_title);
+        if (title != null) {
+            title.setText(titleRes);
+        }
+        TextView valueView = row.findViewById(R.id.about_row_value);
+        if (valueView != null) {
+            if (value != null) {
+                valueView.setText(value);
+            } else {
+                valueView.setVisibility(View.GONE);
+            }
+        }
+        row.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (url != null) {
+                    LimboActivityCommon.goToURL(LimboActivity.this, url);
+                    return;
+                }
+                if (rowId == R.id.about_row_changelog) {
+                    LimboActivityCommon.showChangelog(LimboActivity.this);
+                } else if (rowId == R.id.about_row_license) {
+                    promptLicense();
+                } else if (rowId == R.id.about_row_help) {
+                    Help.showHelp(LimboActivity.this);
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_PAGE, mPendingPage);
     }
 
     public void checkUpdate() {
@@ -1502,6 +1944,18 @@ public class LimboActivity extends AppCompatActivity
         mCPUNum.setEnabled(flag);
         mRamSize.setEnabled(flag);
         mEnableMTTCG.setEnabled(flag && Config.enableMTTCG);
+        // KVM, MTTCG and Henge are three different vCPU-thread providers. KVM
+        // wins when it is left on, but the switches stay usable so the user can
+        // turn KVM off and pick Henge instead.
+        if (mEnableKvm != null)
+            mEnableKvm.setEnabled(flag && Config.isKvmUsable());
+        // Henge only lives in the aarch64 build; unlike before it no longer
+        // greys out merely because /dev/kvm exists -- the executor gives KVM
+        // priority only while the KVM switch is on.
+        if (mEnableHenge != null)
+            mEnableHenge.setEnabled(flag
+                    && LimboApplication.arch == Config.Arch.arm64
+                    && !QemuVersions.isLegacy());
 
         //drives
         mHDA.setEnabled(flag);
@@ -1526,6 +1980,8 @@ public class LimboActivity extends AppCompatActivity
         mVGAConfig.setEnabled(flag);
         if (mVgaMem != null)
             mVgaMem.setEnabled(flag);
+        if (mVmvgaVgpu != null)
+            mVmvgaVgpu.setEnabled(flag);
 
         //audio
         if (Config.enableSDLSound && getMachine() != null
@@ -1647,10 +2103,18 @@ public class LimboActivity extends AppCompatActivity
     }
 
     /**
-     * Starts the SDL Activity that will later start the native process via the service.
-     * This is done so that the java SDL part is initialized prior to starting the vm.
+     * Starts the Activity that owns the display Surface and later starts the
+     * native process via the service.
+     *
+     * <p>ldsp 是 Limbo 自己的 EGL/GLES 后端，只在 11.x 引擎里有，所以 2.9.1
+     * 无论设置成什么都回落到 SDL。</p>
      */
     public void startSDL() {
+        // Both display backends run inside LimboSDLActivity: SDL draws the
+        // Surface itself, ldsp hands the very same Surface to QEMU's own EGL
+        // backend.  Since the window, the toolbar, the menus and the log
+        // viewer all live in that activity, the two backends share one UI
+        // instead of shipping a second, feature-less screen.
         Intent intent = new Intent(LimboActivity.this, LimboSDLActivity.class);
         startActivityForResult(intent, Config.SDL_REQUEST_CODE);
     }
@@ -1695,7 +2159,11 @@ public class LimboActivity extends AppCompatActivity
         if (MachineController.getInstance().isRunning()) {
             if (MachineController.getInstance().isVNCEnabled())
                 LimboActivityCommon.promptStopVM(this, viewListener);
-            else {
+            else if (!QemuVersions.isLegacy()
+                    && LimboSettingsManager.useLimboDisplay(this)) {
+                // ldsp 后端没有 SDL Activity 可以借道，直接走停止流程
+                notifyAction(MachineAction.STOP_VM, null);
+            } else {
                 LimboSDLActivity.pendingStop = true;
                 startSDL();
             }
@@ -1761,6 +2229,20 @@ public class LimboActivity extends AppCompatActivity
         mUI = findViewById(R.id.uival);
         mRamSize = findViewById(R.id.rammemval);
         mEnableMTTCG = findViewById(R.id.enablemttcgval);
+        mEnableHenge = findViewById(R.id.enablehengeval);
+        mHengeLayout = findViewById(R.id.hengel);
+        mEnableKvm = findViewById(R.id.enablekvmval);
+        mKvmLayout = findViewById(R.id.kvml);
+        // Henge only exists in the aarch64 engine: the x86 APK and the 2.9.1
+        // runtime have no -accel henge at all, so do not offer it there.
+        if (mHengeLayout != null && (LimboApplication.arch != Config.Arch.arm64
+                || QemuVersions.isLegacy()))
+            mHengeLayout.setVisibility(View.GONE);
+        // The KVM switch only means something when the kernel actually exposes
+        // /dev/kvm; everywhere else the row is hidden instead of offering a
+        // toggle that QEMU would silently ignore.
+        if (mKvmLayout != null && !Config.isKvmUsable())
+            mKvmLayout.setVisibility(View.GONE);
         mDisableACPI = findViewById(R.id.acpival);
         mDisableHPET = findViewById(R.id.hpetval);
 
@@ -1814,6 +2296,8 @@ public class LimboActivity extends AppCompatActivity
         mVGAConfig = findViewById(R.id.vgacfgval);
         mVgaMem = findViewById(R.id.vgamemval);
         mVgaMemRow = findViewById(R.id.vgameml);
+        mVmvgaVgpu = findViewById(R.id.vmvgavgpuval);
+        mVmvgaVgpuRow = findViewById(R.id.vmvgavgpul);
 
         //sound
         mSoundCard = findViewById(R.id.soundcfgval);
@@ -1848,9 +2332,13 @@ public class LimboActivity extends AppCompatActivity
         if (LimboApplication.arch != Config.Arch.x86 && LimboApplication.arch != Config.Arch.x86_64) {
             mDisableACPILayout.setVisibility(View.GONE);
             mDisableHPETLayout.setVisibility(View.GONE);
-            LinearLayout mBiosLayout = findViewById(R.id.biosl);
-            if (mBiosLayout != null)
-                mBiosLayout.setVisibility(View.GONE);
+            // The firmware row stays visible for ARM: it selects between the
+            // ARM64/ARM32 EFI images and "None" for a direct kernel boot.
+            if (!ArchDefinitions.isArm()) {
+                LinearLayout mBiosLayout = findViewById(R.id.biosl);
+                if (mBiosLayout != null)
+                    mBiosLayout.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -2005,11 +2493,28 @@ public class LimboActivity extends AppCompatActivity
         }, 500);
     }
 
+    /**
+     * 「显示」下拉当前该落在哪一项。
+     *
+     * <p>VNC 和 SDL 存在机器上（enableVNC），Limbo GL 是全局设置里的显示后端
+     * （和「设置 → 屏幕 → 显示后端」共用一个键）；三个取值合起来才和启动时
+     * 实际走的那条路一致。</p>
+     */
+    private String currentUiValue() {
+        if (getMachine() == null) {
+            return "SDL";
+        }
+        if (getMachine().getEnableVNC() == 1) {
+            return "VNC";
+        }
+        return LimboSettingsManager.useLimboDisplay(this) ? Config.UI_LIMBO_GL : "SDL";
+    }
+
     public void updateUISummary(boolean clear) {
         if (clear || getMachine() == null || mMachine.getSelectedItemPosition() < 2)
             mUISectionSummary.setText("");
         else {
-            String text = getString(R.string.display) + ": " + (getMachine().getEnableVNC() == 1 ? "VNC" : "SDL");
+            String text = getString(R.string.display) + ": " + currentUiValue();
             if (getMachine().getEnableVNC() == 1) {
                 text += ", " + getString(R.string.server);
                 text += ": " + NetworkUtils.getVNCAddress(this) + ":" + Config.defaultVNCPort;
@@ -2038,6 +2543,8 @@ public class LimboActivity extends AppCompatActivity
                     + ", " + getMachine().getMemory() + " MB";
             if (mEnableMTTCG.isChecked())
                 text = appendOption(getString(R.string.enableMTTCG), text);
+            if (mEnableHenge != null && mEnableHenge.isChecked())
+                text = appendOption(getString(R.string.enableHenge), text);
             if (mDisableACPI.isChecked())
                 text = appendOption(getString(R.string.disable_acpi), text);
             if (mDisableHPET.isChecked())
@@ -2291,7 +2798,7 @@ public class LimboActivity extends AppCompatActivity
         setupVgaMemory(fixVGAValue(getMachine().getVga()), getMachine().getVgaMemory());
         SpinnerAdapter.setDiskAdapterValue(mSoundCard, getMachine().getSoundCard());
         mMicrophone.setChecked(getMachine().getMicrophone());
-        SpinnerAdapter.setDiskAdapterValue(mUI, getMachine().getEnableVNC() == 1 ? "VNC" : "SDL");
+        SpinnerAdapter.setDiskAdapterValue(mUI, currentUiValue());
         SpinnerAdapter.setDiskAdapterValue(mMouse, fixMouseValue(getMachine().getMouse()));
         SpinnerAdapter.setDiskAdapterValue(mKeyboard, getMachine().getKeyboard());
         SpinnerAdapter.setDiskAdapterValue(mKeyboardDevice, getMachine().getKeyboardDevice());
@@ -2303,6 +2810,11 @@ public class LimboActivity extends AppCompatActivity
         mDisableACPI.setChecked(getMachine().getDisableAcpi() == 1);
         mDisableHPET.setChecked(getMachine().getDisableHPET() == 1);
         mEnableMTTCG.setChecked(getMachine().getEnableMTTCG() == 1);
+        if (mEnableHenge != null)
+            mEnableHenge.setChecked(getMachine().getEnableHenge() == 1);
+        if (mEnableKvm != null)
+            mEnableKvm.setChecked(getMachine().getEnableKVM() == 1);
+        setupVmvgaRows(getMachine().getVga());
 
         enableNonRemovableDeviceOptions(true);
         enableRemovableDeviceOptions(!MachineController.getInstance().isRunning());
@@ -2323,6 +2835,18 @@ public class LimboActivity extends AppCompatActivity
     private String fixVGAValue(String vga) {
         if (vga != null && vga.equals("ati-vga")) {
             return ArchDefinitions.ATI_VGA_DEFAULT;
+        }
+        // Machines created before the ARM targets switched to device models
+        // carry the PC keyword "std", which the ARM list no longer offers.
+        // The same adapter is called "VGA" there.
+        if (vga != null && ArchDefinitions.isArm()) {
+            if (vga.equals("std") || vga.equals("Default")
+                    || vga.equals("qxl") || vga.equals("vmware"))
+                return "VGA";
+            if (vga.equals("cirrus"))
+                return "cirrus-vga";
+            if (vga.equals("virtio"))
+                return "virtio-gpu-pci";
         }
         return vga;
     }
@@ -2862,6 +3386,49 @@ public class LimboActivity extends AppCompatActivity
         mVgaMem.invalidate();
     }
 
+    /**
+     * Shows the Direct3D level row for the VMware SVGA 3D entry.
+     *
+     * <p>"vmvga,3d=off" is the SVGA II entry: 2D only, VRAM is its only
+     * setting. The 3D entry ("vmvga", with an optional vgpu property) exposes
+     * the emulated Direct3D level. Rebuilding the row detaches the listener
+     * first: setAdapter/setSelection would otherwise fire and rewrite the
+     * database merely by opening the settings screen.</p>
+     */
+    private void setupVmvgaRows(String vga) {
+        if (mVmvgaVgpuRow == null)
+            return;
+
+        boolean vmvga3d = VmvgaOptions.isVmvga(vga) && VmvgaOptions.is3dOn(vga);
+        mVmvgaVgpuRow.setVisibility(vmvga3d ? View.VISIBLE : View.GONE);
+        if (!vmvga3d)
+            return;
+
+        if (mVmvgaVgpu != null) {
+            ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                    R.layout.custom_spinner_item, VmvgaOptions.VGPU_LABELS);
+            adapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
+            mVmvgaVgpu.setOnItemSelectedListener(null);
+            mVmvgaVgpu.setAdapter(adapter);
+            mVmvgaVgpu.setSelection(VmvgaOptions.vgpuIndex(VmvgaOptions.getVgpu(vga)));
+            mVmvgaVgpu.setOnItemSelectedListener(new OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parentView, View selectedItemView,
+                                           int position, long id) {
+                    if (getMachine() == null || position < 0
+                            || position >= VmvgaOptions.VGPU_VALUES.length)
+                        return;
+                    notifyFieldChange(MachineProperty.VGA,
+                            VmvgaOptions.setVgpu(getMachine().getVga(),
+                                    VmvgaOptions.VGPU_VALUES[position]));
+                }
+
+                public void onNothingSelected(AdapterView<?> parentView) {
+                }
+            });
+            mVmvgaVgpu.invalidate();
+        }
+    }
+
     private void populateKeyboardLayout() {
         ArrayList<String> arrList = ArchDefinitions.getKeyboardValues(this);
         ArrayAdapter<String> keyboardAdapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, arrList);
@@ -2891,15 +3458,29 @@ public class LimboActivity extends AppCompatActivity
     private void populateUsbControllers() {
         if (mUsbController == null)
             return;
-        String[] controllers = {
-                "Default",
-                "piix3-usb-uhci",
-                "piix4-usb-uhci",
-                "pci-ohci",
-                "usb-ehci",
-                "qemu-xhci",
-                "nec-usb-xhci"
-        };
+        // The UHCI pair is part of the PC southbridges (PIIX3/PIIX4) and does
+        // not exist in the aarch64 build; offering it there only produced a
+        // "device not found" at startup.
+        String[] controllers;
+        if (ArchDefinitions.isArm()) {
+            controllers = new String[]{
+                    "Default",
+                    "pci-ohci",
+                    "usb-ehci",
+                    "qemu-xhci",
+                    "nec-usb-xhci"
+            };
+        } else {
+            controllers = new String[]{
+                    "Default",
+                    "piix3-usb-uhci",
+                    "piix4-usb-uhci",
+                    "pci-ohci",
+                    "usb-ehci",
+                    "qemu-xhci",
+                    "nec-usb-xhci"
+            };
+        }
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, R.layout.custom_spinner_item, controllers);
         adapter.setDropDownViewResource(R.layout.custom_spinner_dropdown_item);
         mUsbController.setAdapter(adapter);
@@ -3052,46 +3633,15 @@ public class LimboActivity extends AppCompatActivity
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        invalidateOptionsMenu();
+        // 主界面已经没有菜单了；方向或字体变化后按新的 density 重铺选项页
+        refreshOptionsPage();
     }
 
-    @Override
-    public boolean onPrepareOptionsMenu(Menu menu) {
-        menu.clear();
-        menu.add(0, HELP, 0, R.string.help).setIcon(R.drawable.help);
-        menu.add(0, INSTALL, 0, R.string.InstallRoms).setIcon(R.drawable.install);
-        if(!MachineController.getInstance().isRunning()) {
-            menu.add(0, CREATE, 0, R.string.CreateMachine).setIcon(R.drawable.machinetype);
-            menu.add(0, DELETE, 0, R.string.DeleteMachine).setIcon(R.drawable.delete);
-            if (getMachine() != null && getMachine().getPaused() == 1)
-                menu.add(0, DISCARD_VM_STATE, 0, R.string.DiscardSavedState).setIcon(R.drawable.close);
-            menu.add(0, EXPORT, 0, R.string.ExportMachines).setIcon(R.drawable.exportvms);
-            menu.add(0, IMPORT, 0, R.string.ImportMachines).setIcon(R.drawable.importvms);
-        }
-        menu.add(0, IMPORT_BIOS_FILE, 0, R.string.ImportBIOSFile).setIcon(R.drawable.importvms);
-        menu.add(0, SETTINGS, 0, R.string.Settings).setIcon(R.drawable.settings);
-        // Second-level menu: pick the emulator runtime. Switching restarts the
-        // app because both QEMU builds are native libraries in this process.
-        SubMenu qemuMenu = menu.addSubMenu(0, QEMU_VERSION_MENU, 0, getString(R.string.qemuVersion));
-        qemuMenu.add(0, QEMU_ITEM_11, 0, Config.QEMU_VERSION_11)
-                .setCheckable(true).setChecked(!QemuVersions.isLegacy());
-        qemuMenu.add(0, QEMU_ITEM_29, 0, Config.QEMU_VERSION_29)
-                .setCheckable(true).setChecked(QemuVersions.isLegacy());
-        menu.add(0, TOOLS, 0, R.string.advancedTools).setIcon(R.drawable.advanced);
-        menu.add(0, VIEWLOG, 0, R.string.ViewLog).setIcon(android.R.drawable.ic_menu_view);
-        menu.add(0, HELP, 0, R.string.help).setIcon(R.drawable.help);
-        menu.add(0, CHANGELOG, 0, R.string.Changelog).setIcon(android.R.drawable.ic_menu_help);
-        menu.add(0, LICENSE, 0, R.string.License).setIcon(android.R.drawable.ic_menu_help);
-        menu.add(0, QUIT, 0, R.string.Exit).setIcon(android.R.drawable.ic_lock_power_off);
-
-        for (int i = 0; i < 2; i++) {
-            menu.getItem(i).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        }
-        tintMenuIcons(menu);
-        return true;
-    }
-
-    /** The Adwaita glyphs are dark grey; the action bar is the dark primary colour. */
+    /**
+     * The Adwaita glyphs are dark grey; the action bar is the dark primary colour.
+     *
+     * <p>主界面不再有菜单，这个还留着是给运行中的 SDL 界面用的。</p>
+     */
     static void tintMenuIcons(Menu menu) {
         for (int i = 0; i < menu.size(); i++) {
             MenuItem item = menu.getItem(i);
@@ -3102,46 +3652,6 @@ public class LimboActivity extends AppCompatActivity
                 item.setIcon(icon);
             }
         }
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(final MenuItem item) {
-
-        super.onOptionsItemSelected(item);
-        if (item.getItemId() == INSTALL) {
-            Installer.installFiles(this, true);
-        } else if (item.getItemId() == DELETE) {
-            promptDeleteMachine();
-        } else if (item.getItemId() == DISCARD_VM_STATE) {
-            promptDiscardVMState();
-        } else if (item.getItemId() == CREATE) {
-            promptMachineName(this);
-        } else if (item.getItemId() == SETTINGS) {
-            showSettings();
-        } else if (item.getItemId() == QEMU_ITEM_11) {
-            switchQemuVersion(Config.QEMU_VERSION_11);
-        } else if (item.getItemId() == QEMU_ITEM_29) {
-            switchQemuVersion(Config.QEMU_VERSION_29);
-        } else if (item.getItemId() == TOOLS) {
-            LimboActivityCommon.goToURL(this, Config.toolsLink);
-        } else if (item.getItemId() == EXPORT) {
-            MachineExporter.promptExport(this);
-        } else if (item.getItemId() == IMPORT) {
-            MachineImporter.promptImportMachines(this);
-        } else if (item.getItemId() == IMPORT_BIOS_FILE) {
-            BIOSImporter.promptImportBIOSFile(this);
-        } else if (item.getItemId() == HELP) {
-            Help.showHelp(this);
-        } else if (item.getItemId() == VIEWLOG) {
-            Logger.viewLimboLog(LimboActivity.this);
-        } else if (item.getItemId() == CHANGELOG) {
-            LimboActivityCommon.showChangelog(LimboActivity.this);
-        } else if (item.getItemId() == LICENSE) {
-            promptLicense();
-        } else if (item.getItemId() == QUIT) {
-            exit();
-        }
-        return true;
     }
 
     private void showSettings() {
@@ -3287,7 +3797,7 @@ public class LimboActivity extends AppCompatActivity
                 new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        invalidateOptionsMenu();
+                        refreshOptionsPage();
                         changeStatus(MachineController.getInstance().getCurrStatus());
                     }
                 }, 1000);

@@ -1,0 +1,96 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'com.limbo.emu.main'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.limbo.emu.main.arm"
+        minSdk = 29
+        targetSdk = 29
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    // qemu-img is packaged as libqemuimg.so and executed as a real process.
+    // With the default (extractNativeLibs=false) the libraries stay inside the
+    // APK and there is no file to exec, so force the legacy packaging that
+    // unpacks everything into /data/app/<pkg>/lib/arm64 at install time.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            // The library module ships every QEMU build it knows about. This
+            // APK only runs aarch64 guests, so the x86_64 backends would just
+            // add 25 MB of dead weight.
+            excludes += [
+                    'lib/arm64-v8a/libqemu-system-x86_64.so',
+                    'lib/arm64-v8a/libqemu291-system-x86_64.so',
+                    // VMware SVGA 3D (vmvga) is a device of the x86_64 machine
+                    // only; CONFIG_VMWARE_VGA is not even compiled into the
+                    // aarch64 target, so nothing here can ever load the DXVK
+                    // renderer, the Turnip ICD, the bundled Khronos loader or
+                    // the SDL2 WSI shim.
+                    'lib/arm64-v8a/libdxvk_d3d9.so',
+                    'lib/arm64-v8a/libdxvk_d3d11.so',
+                    'lib/arm64-v8a/libdxvk_dxgi.so',
+                    'lib/arm64-v8a/libdxvk_wsi_shim.so',
+                    'lib/arm64-v8a/libvulkan_freedreno.so',
+                    'lib/arm64-v8a/libvulkan_limbo.so',
+                    'lib/arm64-v8a/libvulkan_hal_shim.so',
+            ]
+        }
+    }
+
+    // Native libraries built by the Limbo chain (make ndk) are packaged here
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+}
+
+// Stamp every APK with the build time (minute resolution). Two builds in the
+// same minute would otherwise overwrite each other and the file on disk could
+// not be matched to the binary actually installed on the device.
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def stamp = new Date().format('yyyy-MM-dd-HH-mm')
+        variant.outputs.each { output ->
+            output.outputFileName.set("Limbo-ARM-${variant.buildType}-${stamp}.apk")
+        }
+    }
+}
+
+// Keep outputs/apk/<buildType> holding exactly one file: the APK from the most
+// recent build. Stamped names make old builds pile up, so drop everything but
+// the newest right after packaging. Failures here must never break the build.
+tasks.matching { it.name == 'assembleDebug' || it.name == 'assembleRelease' }.configureEach { t ->
+    t.doLast {
+        try {
+            def type = t.name.substring('assemble'.length()).toLowerCase()
+            def dir = project.layout.buildDirectory.dir("outputs/apk/${type}").get().asFile
+            def apks = dir.listFiles()?.findAll { it.name.endsWith('.apk') } ?: []
+            if (apks.size() > 1) {
+                def newest = apks.max { it.lastModified() }
+                apks.findAll { it != newest }.each { it.delete() }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation project(':limbo-android-lib')
+
+    // Memory leak detection, debug builds only (no code changes required,
+    // LeakCanary installs itself via its own ContentProvider).
+    debugImplementation 'com.squareup.leakcanary:leakcanary-android:2.14'
+}

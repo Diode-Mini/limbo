@@ -19,13 +19,19 @@ Copyright (C) Max Kastanas 2012
 package com.max2idea.android.limbo.main;
 
 import android.content.Context;
+import android.text.InputType;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.View;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 
+import com.max2idea.android.limbo.jni.VMExecutor;
 import com.max2idea.android.limbo.machine.MachineAction;
 
 import org.libsdl.app.SDLSurface;
@@ -56,6 +62,69 @@ public class LimboSDLSurface extends SDLSurface
         setOnKeyListener(this);
         setOnTouchListener(this);
         setOnGenericMotionListener(new SDLGenericMotionListener_API12());
+    }
+
+    /**
+     * Soft keyboards rarely send KeyEvents: letters arrive as commitText(),
+     * backspace as deleteSurroundingText(), and the enter key as either
+     * commitText("\n") or a KeyEvent on the input connection.  SDL turns those
+     * into its own scancodes, which works for the SDL backend but goes nowhere
+     * under ldsp - there is no SDL event loop to pick them up, so backspace
+     * and enter were simply lost.
+     *
+     * <p>This wrapper mirrors the same three entry points into the ldsp input
+     * path.  It only acts when ldsp is really the running backend, so the SDL
+     * backend keeps its own behaviour untouched.</p>
+     */
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT |
+                             InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI |
+                              EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        BaseInputConnection base = new BaseInputConnection(this, true);
+        return new LdspInputConnection(base);
+    }
+
+    private class LdspInputConnection extends InputConnectionWrapper {
+        LdspInputConnection(InputConnection target) {
+            super(target, true);
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            if (VMExecutor.nativeLdspActive() && text != null) {
+                String s = text.toString();
+                if ("\n".equals(s)) {
+                    sdlActivity.sendKeyEvent(null, KeyEvent.KEYCODE_ENTER, true);
+                    sdlActivity.sendKeyEvent(null, KeyEvent.KEYCODE_ENTER, false);
+                } else {
+                    sdlActivity.sendText(s);
+                }
+            }
+            return super.commitText(text, newCursorPosition);
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            if (VMExecutor.nativeLdspActive()) {
+                for (int i = 0; i < beforeLength; i++) {
+                    sdlActivity.sendKeyEvent(null, KeyEvent.KEYCODE_DEL, true);
+                    sdlActivity.sendKeyEvent(null, KeyEvent.KEYCODE_DEL, false);
+                }
+            }
+            return super.deleteSurroundingText(beforeLength, afterLength);
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            if (VMExecutor.nativeLdspActive() && event != null) {
+                sdlActivity.sendKeyEvent(null, event.getKeyCode(),
+                        event.getAction() == KeyEvent.ACTION_DOWN);
+                return true;
+            }
+            return super.sendKeyEvent(event);
+        }
     }
 
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {

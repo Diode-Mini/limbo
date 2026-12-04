@@ -336,145 +336,138 @@ public class FileUtils {
 
     private static boolean loggingStarted = false;
 
-    /** Absolute path: Runtime.exec() does not look at the shell's PATH. */
-    private static final String LOGCAT_BIN = "/system/bin/logcat";
+    /* Last state the collector reached, for debugging on devices without adb. */
+    private static volatile String logStatus = "collector not started";
 
-    /**
-     * Framework tags that flood the buffer from inside every app process.
-     * They carry nothing about the VM and used to make up two thirds of the
-     * file, pushing the QEMU lines out of sight.
-     */
-    private static final String[] NOISY_TAGS = {
-            "SurfaceControl", "Surface", "SurfaceFlinger", "HWUI", "HwUI",
-            "PhoneWindow", "VRI", "ViewRootImpl", "HwViewRootImpl", "View",
-            "WindowManager", "ActivityTaskManager", "InputMethodManager",
-            "InputEventReceiver", "ImeFocusController", "Choreographer",
-            "HiTouch_PressGestureDetector", "RtgSchedIpcFile", "RtgSchedManager",
-            "RmeSchedManager", "nativeloader", "libprocessgroup", "libEGL",
-            "OpenGLRenderer", "BufferQueueProducer", "BufferQueueConsumer",
-            "HwForceDarkManager", "HwResourcesImpl", "ApplicationLoaders",
-            "chatty", "Zygote",
-    };
-
-    /**
-     * threadtime format is {@code MM-DD HH:MM:SS.mmm PID TID L TAG: msg}.
-     * Warnings and errors are always kept: that is where crashes show up.
-     */
-    private static boolean isNoisyFrameworkLine(String line) {
-        String[] parts = line.split(" ", 7);
-        if (parts.length < 7)
-            return false;
-        String level = parts[4];
-        if ("W".equals(level) || "E".equals(level) || "F".equals(level)
-                || "A".equals(level))
-            return false;
-        String tag = parts[5];
-        if (tag.endsWith(":"))
-            tag = tag.substring(0, tag.length() - 1);
-        for (String noisy : NOISY_TAGS) {
-            if (noisy.equals(tag))
-                return true;
-        }
-        return false;
+    public static String getLogStatus() {
+        return logStatus;
     }
 
+    /*
+     * Copies logcat's stdout into the file View Log reads, one line at a time.
+     *
+     * Two details matter more than anything else here, and both were wrong:
+     *
+     *  - "logcat -c" cannot clear the ring buffer from an app uid (clearing
+     *    needs READ_LOGS).  It fails silently, so the buffer keeps whatever
+     *    earlier sessions wrote into it.
+     *  - Without "-T", logcat replays the entire ring buffer before it starts
+     *    following.  The file therefore began with the previous QEMU session
+     *    verbatim, and View Log -- which shows the head of the file -- looked
+     *    frozen at that old timestamp no matter how many times the app was
+     *    restarted.
+     *
+     * "-T <now>" starts the stream at this instant and keeps following, so
+     * nothing older than this launch can reach the file.  The file is also
+     * truncated before logcat is started, so even a hard failure leaves a file
+     * that says why, never last session's text.
+     */
     public static void startLogging() {
         if (Config.logFilePath == null) {
-            Config.logFilePath = LimboApplication.getInstance().getCacheDir()
-                    + "/" + Config.destLogFilename;
+            Log.w(TAG, "Log file is not ready");
+            return;
         }
         if (loggingStarted) {
             return;
         }
         loggingStarted = true;
+        /* RestartActivity runs in ":restart" and would truncate the very file
+         * the main process is filling. */
+        if (!isMainProcess()) {
+            logStatus = "skipped (secondary process)";
+            return;
+        }
         Thread t = new Thread(new Runnable() {
             public void run() {
                 FileOutputStream os = null;
                 try {
-                    File logFile = new File(Config.logFilePath);
-                    /* Keep the previous session instead of deleting it. When a
-                     * runtime switch dies before LimboActivity gets far enough
-                     * to start a new collector, the old file is the only
-                     * evidence left; deleting it on startup threw that away. */
-                    if (logFile.exists()) {
-                        File prev = new File(logFile.getParentFile(),
-                                Config.destLogFilename + ".prev");
-                        prev.delete();
-                        logFile.renameTo(prev);
-                    }
+                    os = new FileOutputStream(new File(Config.logFilePath), false);
+                    logStatus = "file opened, starting logcat";
+                    writeLogLine(os, "[limbo] log started " + new java.util.Date());
 
-                    /* Collect this process only.  QEMU writes through the
-                     * "QEMU" tag from inside the app process; copying the
-                     * whole main buffer buried those lines under every other
-                     * app on the system within seconds. */
-                    Process process = Runtime.getRuntime().exec(new String[]{
-                            LOGCAT_BIN, "-b", "main", "-v", "threadtime",
-                            "--pid=" + android.os.Process.myPid()});
-
-                    os = new FileOutputStream(logFile);
-                    BufferedReader out = new BufferedReader(
-                            new InputStreamReader(process.getInputStream()));
-                    BufferedReader err = new BufferedReader(
-                            new InputStreamReader(process.getErrorStream()));
-
-                    /* Keep the file from growing without bound during a long
-                     * session; the newest lines are the useful ones. */
-                    final long maxBytes = 4L * 1024 * 1024;
-                    long written = 0;
-                    String line;
-                    while ((line = out.readLine()) != null) {
-                        if (isNoisyFrameworkLine(line))
-                            continue;
-                        byte[] bytes = (line + "\n").getBytes("UTF-8");
-                        if (written + bytes.length > maxBytes) {
-                            os.flush();
-                            os.close();
-                            os = new FileOutputStream(logFile);
-                            written = 0;
-                        }
-                        os.write(bytes);
-                        os.flush();
-                        written += bytes.length;
+                    String since = new java.text.SimpleDateFormat(
+                            "MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+                            .format(new java.util.Date());
+                    logStatus = "logcat -T " + since;
+                    int rc = copyLogcat(os, since);
+                    if (rc != 0) {
+                        /* Old logcat builds accept only a line count there.
+                         * One line of history is still better than none. */
+                        logStatus = "logcat -T " + since + " rc=" + rc + ", retry -T 1";
+                        writeLogLine(os, "[logcat -T " + since + " rc=" + rc
+                                + ", retrying with -T 1]");
+                        rc = copyLogcat(os, "1");
                     }
-
-                    /* logcat is gone.  Say why instead of leaving View Log
-                     * blank: a refused or missing collector used to look
-                     * exactly like "the VM printed nothing". */
-                    try {
-                        int code = process.waitFor();
-                        String why = err.readLine();
-                        String note = "limbo: logcat stopped (exit=" + code + ")"
-                                + (why != null ? ": " + why : "")
-                                + ", " + written + " bytes collected";
-                        os.write((note + "\n").getBytes("UTF-8"));
-                        os.flush();
-                    } catch (InterruptedException ignored) {
-                        Thread.currentThread().interrupt();
-                    }
-                } catch (IOException e) {
-                    Log.e(TAG, "logcat collector failed: " + e);
-                    try {
-                        if (os != null) {
-                            String note = "limbo: could not start logcat collector: " + e + "\n";
-                            os.write(note.getBytes("UTF-8"));
-                            os.flush();
-                        }
-                    } catch (IOException ignored) {
-                    }
+                    logStatus = "logcat ended, rc=" + rc;
+                    if (rc != 0)
+                        writeLogLine(os, "[logcat exited, rc=" + rc + "]");
+                } catch (Throwable e) {
+                    /* Throwable, not IOException: a missing runtime method must
+                     * not leave the previous file in place. */
+                    e.printStackTrace();
+                    logStatus = "failed: " + e;
+                    writeLogLine(os, "[limbo] log collector failed: " + e);
                 } finally {
                     try {
-                        if (os != null) {
-                            os.flush();
+                        if (os != null)
                             os.close();
-                        }
-                    } catch (IOException e) {
+                    } catch (Throwable e) {
                         e.printStackTrace();
                     }
                 }
             }
-        });
-        t.setName("LimboLogger");
+        }, "limbo-logcat");
         t.start();
+    }
+
+    private static int copyLogcat(FileOutputStream os, String since) throws Exception {
+        String[] cmd = {"/system/bin/logcat", "-b", "main", "-v", "threadtime",
+                "-T", since};
+        Process process = Runtime.getRuntime().exec(cmd);
+        try {
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), "UTF-8"));
+            String line;
+            while ((line = reader.readLine()) != null)
+                writeLogLine(os, line);
+            return process.waitFor();
+        } finally {
+            process.destroy();
+        }
+    }
+
+    private static void writeLogLine(FileOutputStream os, String line) {
+        if (os == null)
+            return;
+        try {
+            os.write((line + "\n").getBytes("UTF-8"));
+            os.flush();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /* True only in the process that owns the Activity stack.  Plain
+     * String.contains: StringBuilder.indexOf is API 36 and does not exist on
+     * the devices this runs on. */
+    private static boolean isMainProcess() {
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream("/proc/self/cmdline");
+            byte[] buf = new byte[256];
+            int n = in.read(buf);
+            if (n <= 0)
+                return true;
+            String name = new String(buf, 0, n, "UTF-8").trim();
+            return name.indexOf(':') < 0;
+        } catch (Throwable e) {
+            return true;
+        } finally {
+            try {
+                if (in != null)
+                    in.close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static String LoadFile(Context context, String fileName, boolean loadFromRawFolder) throws IOException {

@@ -1,0 +1,165 @@
+diff --git a/src/d3d11/d3d11_main.cpp b/src/d3d11/d3d11_main.cpp
+index 9e3a126..fa4e368 100644
+--- a/src/d3d11/d3d11_main.cpp
++++ b/src/d3d11/d3d11_main.cpp
+@@ -248,11 +248,27 @@ extern "C" {
+           ID3D11Device**        ppDevice,
+           D3D_FEATURE_LEVEL*    pFeatureLevel,
+           ID3D11DeviceContext** ppImmediateContext) {
+-    return D3D11InternalCreateDeviceAndSwapChain(
+-      pAdapter, DriverType, Software, Flags,
+-      pFeatureLevels, FeatureLevels, SDKVersion,
+-      nullptr, nullptr,
+-      ppDevice, pFeatureLevel, ppImmediateContext);
++    /*
++     * Adapter enumeration happens outside the try block of
++     * D3D11InternalCreateDeviceAndSwapChain, so a DxvkError thrown while
++     * creating the DxvkInstance would escape into the host process and
++     * abort it.  Hosts such as Limbo embed DXVK and cannot recover from
++     * that, so translate every startup failure into E_FAIL and leave the
++     * reason in the log.
++     */
++    try {
++      return D3D11InternalCreateDeviceAndSwapChain(
++        pAdapter, DriverType, Software, Flags,
++        pFeatureLevels, FeatureLevels, SDKVersion,
++        nullptr, nullptr,
++        ppDevice, pFeatureLevel, ppImmediateContext);
++    } catch (const DxvkError& e) {
++      Logger::err(str::format("D3D11CreateDevice: ", e.message()));
++      return E_FAIL;
++    } catch (const std::exception& e) {
++      Logger::err(str::format("D3D11CreateDevice: ", e.what()));
++      return E_FAIL;
++    }
+   }
+   
+   
+@@ -269,11 +285,19 @@ extern "C" {
+           ID3D11Device**        ppDevice,
+           D3D_FEATURE_LEVEL*    pFeatureLevel,
+           ID3D11DeviceContext** ppImmediateContext) {
+-    return D3D11InternalCreateDeviceAndSwapChain(
+-      pAdapter, DriverType, Software, Flags,
+-      pFeatureLevels, FeatureLevels, SDKVersion,
+-      pSwapChainDesc, ppSwapChain,
+-      ppDevice, pFeatureLevel, ppImmediateContext);
++    try {
++      return D3D11InternalCreateDeviceAndSwapChain(
++        pAdapter, DriverType, Software, Flags,
++        pFeatureLevels, FeatureLevels, SDKVersion,
++        pSwapChainDesc, ppSwapChain,
++        ppDevice, pFeatureLevel, ppImmediateContext);
++    } catch (const DxvkError& e) {
++      Logger::err(str::format("D3D11CreateDeviceAndSwapChain: ", e.message()));
++      return E_FAIL;
++    } catch (const std::exception& e) {
++      Logger::err(str::format("D3D11CreateDeviceAndSwapChain: ", e.what()));
++      return E_FAIL;
++    }
+   }
+   
+ 
+diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
+index a9d8ffb..f3bad97 100644
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -1,4 +1,12 @@
++#if !defined(_WIN32) && !defined(__APPLE__)
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#endif
++
++#include <string>
+ #include <tuple>
++#include <vector>
+ 
+ #include "vulkan_loader.h"
+ 
+@@ -9,17 +17,73 @@
+ 
+ namespace dxvk::vk {
+ 
++#if !defined(_WIN32) && !defined(__APPLE__)
++  /*
++   * Limbo ships the upstream Khronos loader as libvulkan_limbo.so so that a
++   * private ICD (Turnip) can be used on Android.  The platform loader ignores
++   * VK_ICD_FILENAMES and, on Adreno devices, only exposes Vulkan 1.1, which
++   * makes DXVK bail out during instance creation.  Resolve the bundled loader
++   * next to the DXVK module first so that the system libvulkan.so can never
++   * win the lookup, then fall back to the historical names.
++   */
++  static std::string getBundledLoaderPath() {
++    Dl_info info = { };
++
++    if (dladdr(reinterpret_cast<void*>(&getBundledLoaderPath), &info) == 0 ||
++        info.dli_fname == nullptr)
++      return { };
++
++    std::string path(info.dli_fname);
++    auto slash = path.rfind('/');
++
++    if (slash == std::string::npos)
++      return { };
++
++    path.resize(slash + 1);
++    path += "libvulkan_limbo.so";
++    return path;
++  }
++#endif
++
+   static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
++#if !defined(_WIN32) && !defined(__APPLE__)
++    std::vector<std::string> candidates;
++
++    std::string bundledPath = getBundledLoaderPath();
++
++    if (!bundledPath.empty())
++      candidates.push_back(std::move(bundledPath));
++
++    for (auto name : { "libvulkan_limbo.so", "libvulkan.so", "libvulkan.so.1" })
++      candidates.push_back(name);
++
++    for (const auto& dllName : candidates) {
++      HMODULE library = LoadLibraryA(dllName.c_str());
++
++      if (!library)
++        continue;
++
++      auto proc = GetProcAddress(library, "vkGetInstanceProcAddr");
++
++      if (!proc) {
++        FreeLibrary(library);
++        continue;
++      }
++
++      Logger::info(str::format("Vulkan: Found vkGetInstanceProcAddr in ", dllName, " @ 0x", std::hex, reinterpret_cast<uintptr_t>(proc)));
++      return std::make_pair(library, reinterpret_cast<PFN_vkGetInstanceProcAddr>(proc));
++    }
++
++    Logger::err("Vulkan: vkGetInstanceProcAddr not found");
++    return { };
++#else
+     static const std::array dllNames = {
+ #ifdef _WIN32
+       "winevulkan.dll",
+       "vulkan-1.dll",
+-#elif defined(__APPLE__)
++#else
+       "libvulkan.1.dylib",
+       "libvulkan.dylib",
+-#else
+-      "libvulkan.so",
+-      "libvulkan.so.1",
+ #endif
+     };
+ 
+@@ -42,6 +106,7 @@ namespace dxvk::vk {
+ 
+     Logger::err("Vulkan: vkGetInstanceProcAddr not found");
+     return { };
++#endif
+   }
+ 
+   LibraryLoader::LibraryLoader() {
