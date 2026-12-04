@@ -336,6 +336,25 @@ qemu291:
 qemu-img:
 	$(LIMBO_JNI_ROOT)/build-qemu.sh qemu-img
 
+# The two local shims (HAL->ICD loader and the Vulkan capability probe).
+shim:
+	$(LIMBO_JNI_ROOT)/build-shim.sh
+
+# DXVK, libdrm + Mesa Turnip and the bundled Vulkan loader. The script owns
+# the versions, the cross files and the patches, so the shipped .so files can
+# be rebuilt from upstream archives + patches/ without any hand-holding.
+renderer:
+	$(LIMBO_JNI_ROOT)/build-renderer.sh all
+
+renderer-dxvk:
+	$(LIMBO_JNI_ROOT)/build-renderer.sh dxvk
+
+renderer-mesa:
+	$(LIMBO_JNI_ROOT)/build-renderer.sh mesa
+
+renderer-loader:
+	$(LIMBO_JNI_ROOT)/build-renderer.sh loader
+
 limbo: ndk deps qemu install
 
 clean-deps:

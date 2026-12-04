@@ -28,6 +28,7 @@ cd limbo-android-lib/src/main/jni
 make deps                # build them into deps-prefix/
 ./build-qemu.sh 11.1.3   # libqemu-system-x86_64.so
 ./build-qemu.sh qemu-img # libqemuimg.so
+./build-renderer.sh all  # DXVK, libdrm, Mesa Turnip, Vulkan-Loader
 cd ../../..
 ./gradlew :limbo-android-x86:assembleDebug
 ```

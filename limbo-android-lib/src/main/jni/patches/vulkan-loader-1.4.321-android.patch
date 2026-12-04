@@ -1,0 +1,16 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -99,7 +99,12 @@
+ if(WIN32)
+     target_compile_definitions(platform_wsi INTERFACE VK_USE_PLATFORM_WIN32_KHR)
+ elseif(ANDROID)
+-    message(FATAL_ERROR "Android build not supported!")
++    # Limbo: build the full upstream loader for Android (headless WSI only).
++    set(BUILD_WSI_XCB_SUPPORT OFF CACHE BOOL "" FORCE)
++    set(BUILD_WSI_XLIB_SUPPORT OFF CACHE BOOL "" FORCE)
++    set(BUILD_WSI_XLIB_XRANDR_SUPPORT OFF CACHE BOOL "" FORCE)
++    set(BUILD_WSI_WAYLAND_SUPPORT OFF CACHE BOOL "" FORCE)
++    set(BUILD_WSI_DIRECTFB_SUPPORT OFF CACHE BOOL "" FORCE)
+ elseif(APPLE)
+     target_compile_definitions(platform_wsi INTERFACE VK_USE_PLATFORM_METAL_EXT)
+     if (IOS)

@@ -160,6 +160,38 @@ instead of the ndk-build include, restore `glib_modules`, fix the C++ include
 order in `disas/arm-a64.cc`, and pull in `limbo_compat_qemu.h` from
 `ui/sdl2-2d.c`.
 
+## Rebuilding the renderer
+
+`build-renderer.sh` builds everything that sits between the guest's Direct3D
+calls and the Adreno GPU. It clones the exact upstream revision, applies only
+the patches in `patches/`, writes a cross file for the NDK found on the machine,
+and drops the result into `libs/arm64-v8a/`:
+
+```sh
+cd limbo-android-lib/src/main/jni
+
+./build-renderer.sh dxvk     # DXVK 3.2.0       -> libdxvk_d3d9/d3d11/dxgi.so
+./build-renderer.sh mesa     # libdrm 2.4.124   -> libdrm.so
+                             # Mesa 26.2.5      -> libvulkan_freedreno.so
+./build-renderer.sh loader   # Vulkan-Loader 1.4.321 -> libvulkan_limbo.so
+./build-renderer.sh all
+```
+
+`NDK_ROOT` wins when exported; otherwise the script asks `build-qemu.sh
+--print-ndk`, so it uses the same toolchain as the QEMU build. `GITHUB_MIRROR`
+defaults to `https://gh-proxy.com` (empty means github.com directly). The
+sources are cloned into the git-ignored `downloads/src/`; DXVK is cloned with
+its submodules because GitHub's source tarball does not contain them.
+
+| Component | Patch | What it changes |
+|---|---|---|
+| DXVK 3.2.0 | `patches/dxvk-3.2.0-android.patch` | `vulkan_loader.cpp` loads `libvulkan_limbo.so` before the platform loader; `d3d11_main.cpp` turns `DxvkError` into `E_FAIL` instead of aborting the host process; the dxgi NEEDED entry is rewritten so the APK can carry the unversioned file |
+| Mesa 26.2.5 | `patches/mesa-26.2.5-turnip-android.patch` | ICD entry points, Android headless WSI, KGSL backend, Adreno 710/720 device table entries, `android-strict=false`, and the `android_stub` null-module fix |
+| Vulkan-Loader 1.4.321 | `patches/vulkan-loader-1.4.321-android.patch` | Replaces upstream's `FATAL_ERROR("Android build not supported")` with a headless-only configuration (XCB/Xlib/Wayland/DirectFB off) |
+
+The final NEEDED rewrite of `libdxvk_d3d11.so` and the `libvulkan_limbo.so`
+soname are done by the script with `patchelf`, not by hand.
+
 ## Release checklist
 
 - [ ] `git status` is clean; every file the APK was built from is committed.
