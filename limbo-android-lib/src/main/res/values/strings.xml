@@ -519,7 +519,7 @@
     <string name="about_license">License</string>
     <string name="about_help">Help</string>
     <string name="about_components">Components</string>
-    <string name="about_components_body">QEMU 11.1.3 and 2.9.1 (GPLv2), the VMVGA 3D device from qemus/qemu-vmvga (GPLv2), SDL2 2.32.10 (zlib), glib 2.90.1 (LGPLv2.1), pixman 0.46.4 (MIT), libslirp 4.9.1 (BSD), libepoxy 1.5.10 (MIT), libffi 3.5.2 (MIT), PCRE2 10.49 (BSD), zlib 1.4 (zlib). Modifications to these components are published as patches in the source repository.</string>
+    <string name="about_components_body">QEMU 11.1.3 and 2.9.1 (GPLv2), the VMVGA 3D device from qemus/qemu-vmvga (GPLv2), DXVK 3.2.0 (zlib), Mesa 26.2.5 Turnip (MIT), Vulkan-Loader 1.4.321 (Apache-2.0), SDL2 2.32.10 (zlib), glib 2.90.1 (LGPLv2.1), pixman 0.46.4 (MIT), libslirp 4.9.1 (BSD), libepoxy 1.5.10 (MIT), libffi 3.5.2 (MIT), PCRE2 10.49 (BSD), zlib 1.4 (zlib). Modifications to these components are published as patches in the source repository.</string>
 
     <!-- Display backend -->
 

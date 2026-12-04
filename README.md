@@ -49,6 +49,15 @@ rebased onto QEMU 11.1.3 in
 The generated files keep their upstream header:
 `Copyright (c) 2026 QEMU VMVGA (https://github.com/qemus/qemu-vmvga)`.
 
+The rendering stack built on top of it is third-party as well:
+
+| Component | Source | License |
+|---|---|---|
+| DXVK 3.2.0 (`libdxvk_d3d9/d3d11/dxgi.so`) | [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | zlib |
+| Mesa 26.2.5 Turnip (`libvulkan_freedreno.so`) | [mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa) | MIT |
+| Vulkan-Loader 1.4.321 (`libvulkan_limbo.so`) | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | Apache-2.0 |
+| libdrm 2.4.124 (`libdrm.so`) | [mesa/drm](https://gitlab.freedesktop.org/mesa/drm) | MIT |
+
 Every binary this project publishes is built from this repository alone.
 [SOURCE.md](SOURCE.md) lists each bundled component, its exact version, and the
 command that rebuilds it.

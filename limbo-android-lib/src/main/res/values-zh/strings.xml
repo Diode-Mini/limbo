@@ -515,7 +515,7 @@
     <string name="about_license">许可证</string>
     <string name="about_help">帮助</string>
     <string name="about_components">组件</string>
-    <string name="about_components_body">QEMU 11.1.3 与 2.9.1（GPLv2）、来自 qemus/qemu-vmvga 的 VMVGA 3D 设备（GPLv2）、SDL2 2.32.10（zlib）、glib 2.90.1（LGPLv2.1）、pixman 0.46.4（MIT）、libslirp 4.9.1（BSD）、libepoxy 1.5.10（MIT）、libffi 3.5.2（MIT）、PCRE2 10.49（BSD）、zlib 1.4（zlib）。对这些组件的修改以补丁形式随源代码一同发布。</string>
+    <string name="about_components_body">QEMU 11.1.3 与 2.9.1（GPLv2）、来自 qemus/qemu-vmvga 的 VMVGA 3D 设备（GPLv2）、DXVK 3.2.0（zlib）、Mesa 26.2.5 Turnip（MIT）、Vulkan-Loader 1.4.321（Apache-2.0）、SDL2 2.32.10（zlib）、glib 2.90.1（LGPLv2.1）、pixman 0.46.4（MIT）、libslirp 4.9.1（BSD）、libepoxy 1.5.10（MIT）、libffi 3.5.2（MIT）、PCRE2 10.49（BSD）、zlib 1.4（zlib）。对这些组件的修改以补丁形式随源代码一同发布。</string>
 
     <!-- 显示后端 -->
 
