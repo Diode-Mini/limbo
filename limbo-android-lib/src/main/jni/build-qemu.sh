@@ -218,6 +218,14 @@ fetch_1113() {
     ( cd "$SRC_1113" && patch -p1 --no-backup-if-mismatch \
         < "$PATCHES/qemu-11.1.3-vmvga.patch" ) || \
         die "vmvga patch failed"
+    # Everything that landed after the two base patches: the LDSP display
+    # backend, the guest instruction throughput counters (MIPS subtitle) and
+    # the VMVGA fixes made since the device was first imported.  Applied last
+    # so it always sees the same tree the working sources were diffed against.
+    say "applying patches/qemu-11.1.3-limbo-arc-6.0.3.patch"
+    ( cd "$SRC_1113" && patch -p1 --no-backup-if-mismatch \
+        < "$PATCHES/qemu-11.1.3-limbo-arc-6.0.3.patch" ) || \
+        die "limbo-arc 6.0.3 patch failed"
 }
 
 build_1113() {

@@ -500,6 +500,7 @@
 
     <!-- 设置页 -->
     <string name="app_settings">应用设置</string>
+    <string name="show_cpu_freq">显示客户机频率</string>
     <string name="app_settings_summary">动画、屏幕、文件、VNC 与 QMP</string>
 
     <!-- 关于页 -->

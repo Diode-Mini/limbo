@@ -129,26 +129,72 @@ public class ArchDefinitions {
     };
 
     /**
+     * Whether this device should offer the VMware SVGA adapter with its 3D
+     * option.
+     *
+     * <p>The 3D commands are translated to Vulkan by DXVK.  The old rule
+     * hid the adapter unless the platform advertised Vulkan 1.3, which
+     * removed it on perfectly capable vendor drivers: the version a ROM
+     * reports through PackageManager is often lower than what the ICD
+     * actually implements, and vendors expose the same capability under
+     * different extension names.  The adapter is now offered whenever the
+     * device has a Vulkan driver at all; whether the chosen driver can
+     * really drive DXVK is decided by the runtime probe on the driver
+     * screen, and the user can switch back if it does not.</p>
+     */
+    /**
      * Whether this device can give the guest a working VMware SVGA 3D stack.
      *
-     * <p>The 3D commands are translated to Vulkan by DXVK, which needs a
-     * Vulkan 1.3 driver with VK_KHR_maintenance5 and VK_EXT_robustness2. The
-     * stock Adreno driver on many phones reports 1.1 and cannot run it, so the
-     * adapter is hidden instead of offering a switch that would only produce a
-     * black screen. Adreno devices are exempt because Limbo ships Turnip
-     * (Mesa's open-source Adreno driver) for them; everything else has to rely
-     * on the system driver and is checked through the Vulkan feature flag.</p>
+     * <p>Adreno parts always can: Limbo ships Turnip for them.  Everything
+     * else runs on the platform Vulkan HAL, which {@code DriverStore} picks
+     * automatically, so the only question is whether such a HAL exists.  The
+     * PackageManager feature flag is not trustworthy on many vendor ROMs
+     * (MediaTek builds commonly report 1.0/1.1 or nothing at all), hence the
+     * extra check for a vulkan.&lt;hw&gt;.so in the vendor partitions.</p>
      */
     public static boolean isVmvgaAvailable(Context context) {
         if (isAdrenoGpu())
             return true;
-        return hasVulkan13(context);
+        if (hasVulkan(context))
+            return true;
+        return com.max2idea.android.limbo.driver.DriverStore
+                .findSystemVulkanLibrary() != null;
     }
 
-    /** True when the GPU is a Qualcomm Adreno (kgsl is its kernel driver). */
+    /**
+     * True when the GPU is a Qualcomm Adreno.  kgsl is its kernel driver;
+     * a few vendor kernels hide the 3d0 node, so the class directory and
+     * the Vulkan HAL name are checked as well.
+     */
     public static boolean isAdrenoGpu() {
-        return new java.io.File("/sys/class/kgsl/kgsl-3d0/gpu_model").exists()
-                || new java.io.File("/dev/kgsl-3d0").exists();
+        if (new java.io.File("/sys/class/kgsl/kgsl-3d0/gpu_model").exists()
+                || new java.io.File("/dev/kgsl-3d0").exists()
+                || new java.io.File("/sys/class/kgsl").isDirectory())
+            return true;
+        String hw = systemProperty("ro.hardware.vulkan");
+        return hw != null
+                && hw.toLowerCase(java.util.Locale.ROOT).contains("adreno");
+    }
+
+    private static String systemProperty(String key) {
+        try {
+            Class<?> cls = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get = cls.getMethod("get", String.class,
+                    String.class);
+            Object value = get.invoke(null, key, "");
+            return value instanceof String ? (String) value : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** True when the platform reports a Vulkan-capable GPU at all. */
+    public static boolean hasVulkan(Context context) {
+        if (context == null || android.os.Build.VERSION.SDK_INT < 24)
+            return false;
+        return context.getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION,
+                0x400000);
     }
 
     /** True when the <em>system</em> Vulkan driver advertises 1.3 or newer. */
@@ -333,14 +379,14 @@ public class ArchDefinitions {
                 vgaValues.add("nvidia-quadro2");
                 // VMware SVGA 3D, the qemus/qemu-vmvga implementation. Full
                 // 2D command stack (rect/blit/glyph/cursor/offscreen) and a
-                // Vulkan-backed 3D renderer (DXVK). Only offered when the
-                // device can actually run the 3D path; the 3D switch and the
-                // DX level are machine settings, see VmvgaOptions.
+                // Vulkan-backed 3D renderer (DXVK). The two entries are the
+                // same device with 3d=off/on, and they no longer blend into
+                // each other: the 3D entry fails to start when DXVK cannot
+                // initialise instead of degrading to 2D, so the 2D-only
+                // SVGA II stays selectable on every device, while the 3D
+                // entry is offered only where a Vulkan driver exists.
+                vgaValues.add("vmvga,3d=off");
                 if (isVmvgaAvailable(context)) {
-                    // Same device; the switch only selects whether the 3D
-                    // engine and its Direct3D level are offered. SVGA II is
-                    // 2D-only and only exposes the VRAM row.
-                    vgaValues.add("vmvga,3d=off");
                     vgaValues.add("vmvga");
                 }
                 vgaValues.add("virtio-gpu-pci");

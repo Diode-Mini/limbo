@@ -37,11 +37,13 @@ import android.os.PowerManager;
 import android.util.Log;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -117,6 +119,18 @@ public class LimboSDLActivity extends SDLActivity
      */
     private boolean ldspBackend;
 
+    /** 标题下方副标题显示的客户机指令吞吐，缓存上次文本避免重复触发重排。 */
+    private String mCpuFreqText;
+    private Handler mCpuFreqHandler;
+    private final Runnable mCpuFreqTick = new Runnable() {
+        @Override
+        public void run() {
+            updateCpuFreqText();
+            if (mCpuFreqHandler != null)
+                mCpuFreqHandler.postDelayed(this, 1000);
+        }
+    };
+
     public void showHints() {
         ToastUtils.toastShortTop(this, getString(R.string.PressVolumeDownForRightClick));
     }
@@ -134,7 +148,13 @@ public class LimboSDLActivity extends SDLActivity
             ab.setDisplayShowCustomEnabled(true); // enable overriding the
             ab.setDisplayShowTitleEnabled(true); // disable the default title
             ab.setTitle(R.string.app_name);
-            if (!LimboSettingsManager.getAlwaysShowMenuToolbar(this)) {
+            // 频率显示在标题正下方（副标题），必须用比标题小的字号和次要色，
+            // 否则会抢标题的视觉重心。
+            tb.setSubtitleTextColor(
+                    getResources().getColor(R.color.md_on_surface_variant));
+            // 频率开关打开时保留工具栏：没有标题栏就没有地方显示频率。
+            if (!LimboSettingsManager.getAlwaysShowMenuToolbar(this)
+                    && !LimboSettingsManager.getShowCpuFreq(this)) {
                 ab.hide();
                 // ActionBar.hide() only flips the visibility of the Toolbar view
                 // and appcompat can re-show it during the decor setup; make sure
@@ -143,6 +163,54 @@ public class LimboSDLActivity extends SDLActivity
                 tb.setVisibility(View.GONE);
             }
         }
+    }
+
+    /**
+     * 客户机指令吞吐，显示为工具栏副标题，即 "Limbo Arc" 标题正下方。
+     *
+     * <p>用副标题而不是自定义子 View：位置和左对齐由 Toolbar 自己保证，
+     * 也不会被状态栏/灵动岛压到。数值来自 QEMU 侧按 translation block
+     * 累加的指令数，除以墙上时间后单位就是"百万条指令/秒"，即 MIPS；
+     * 多核时按核平均显示。</p>
+     */
+    private void updateCpuFreqText() {
+        ActionBar ab = getSupportActionBar();
+        if (ab == null)
+            return;
+        if (!LimboSettingsManager.getShowCpuFreq(this)) {
+            if (mCpuFreqText != null) {
+                mCpuFreqText = null;
+                ab.setSubtitle(null);
+            }
+            return;
+        }
+        Machine machine = MachineController.getInstance().getMachine();
+        int cpus = machine != null ? Math.max(1, machine.getCpuNum()) : 1;
+        int total = VMExecutor.getGuestCpuMhz();
+        String text = (total / cpus) + " MIPS";
+        // setSubtitle() 每次都会走一遍 TextView 的排版，数值没变就不动它。
+        if (!text.equals(mCpuFreqText)) {
+            mCpuFreqText = text;
+            ab.setSubtitle(text);
+        }
+    }
+
+    private void startCpuFreqUpdates() {
+        boolean on = LimboSettingsManager.getShowCpuFreq(this);
+        VMExecutor.setGuestCpuFreqEnabled(on);
+        if (!on)
+            return;
+        if (mCpuFreqHandler == null)
+            mCpuFreqHandler = new Handler(Looper.getMainLooper());
+        mCpuFreqHandler.postDelayed(mCpuFreqTick, 1000);
+    }
+
+    private void stopCpuFreqUpdates() {
+        if (mCpuFreqHandler != null) {
+            mCpuFreqHandler.removeCallbacks(mCpuFreqTick);
+            mCpuFreqHandler = null;
+        }
+        VMExecutor.setGuestCpuFreqEnabled(false);
     }
 
     @Override
@@ -193,6 +261,7 @@ public class LimboSDLActivity extends SDLActivity
     }
 
     public void onDestroy() {
+        stopCpuFreqUpdates();
         if (ldspBackend) {
             // The Surface dies with this activity; stop QEMU drawing into it.
             VMExecutor.setDisplaySurface(null);
@@ -543,6 +612,7 @@ public class LimboSDLActivity extends SDLActivity
         setupWidgets();
         setupListeners();
         setupToolBar();
+        startCpuFreqUpdates();
         showHints();
         ScreenUtils.updateOrientation(this, -1);
         checkPendingActions();

@@ -81,6 +81,19 @@ public class LimboSettingsManager extends PreferenceActivity {
         return prefs.getBoolean("ShowFullscreen", true);
     }
 
+    // 标题栏显示客户机频率（吞吐量折算），默认关闭
+    public static boolean getShowCpuFreq(Context activity) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+        return prefs.getBoolean("ShowCpuFreq", false);
+    }
+
+    public static void setShowCpuFreq(Context activity, boolean value) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+        SharedPreferences.Editor edit = prefs.edit();
+        edit.putBoolean("ShowCpuFreq", value);
+        edit.apply();
+    }
+
     // updates
     public static boolean getPromptUpdateVersion(Context context) {
         if(!Config.enableSoftwareUpdates)
@@ -415,19 +428,8 @@ public class LimboSettingsManager extends PreferenceActivity {
         if(Config.enableImmersiveMode)
             addPreferencesFromResource(R.xml.immersive);
         // LIMBO: the "Enable Aaudio" preference has been removed, AAudio is mandatory
-
-        android.preference.Preference driverPref = findPreference("gpuDriver");
-        if (driverPref != null) {
-            driverPref.setOnPreferenceClickListener(
-                    new android.preference.Preference.OnPreferenceClickListener() {
-                        @Override
-                        public boolean onPreferenceClick(android.preference.Preference preference) {
-                            startActivity(new Intent(LimboSettingsManager.this,
-                                    com.max2idea.android.limbo.driver.DriverManagerActivity.class));
-                            return true;
-                        }
-                    });
-        }
+        // LIMBO: the GPU driver manager has been removed; the renderer picks
+        // the platform driver automatically on non-Adreno devices.
     }
 
     public void promptVNCPass(final Activity activity) {

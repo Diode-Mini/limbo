@@ -43,11 +43,6 @@
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize"
             android:label="@string/Settings" />
         <activity
-            android:name="com.max2idea.android.limbo.driver.DriverManagerActivity"
-            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize"
-            android:label="@string/driver_manager"
-            android:theme="@style/Theme.Limbo.NoActionBar" />
-        <activity
             android:name="com.max2idea.android.limbo.main.RestartActivity"
             android:excludeFromRecents="true"
             android:exported="false"

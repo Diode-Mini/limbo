@@ -1,15 +1,16 @@
 /*
  * Runtime capability check for a Vulkan driver.
  *
- * DXVK 3.2 (the build shipped with Limbo) refuses to initialise unless the
- * driver reports Vulkan 1.3, exposes a set of mandatory features, and
- * provides several device extensions.  On top of that the vmvga output path
- * needs VK_KHR_surface + VK_EXT_headless_surface and VK_KHR_swapchain.
+ * The probe reports what a driver exposes; it does not decide whether the
+ * user is allowed to pick it.  Vendors word and expose the same capability
+ * differently, and the Android system loader does not always surface every
+ * ICD extension, so a missing name in this list is a hint, not a verdict.
  *
- * Which of those a driver has depends on the vendor, the chip and the driver
- * version, so it is queried on the device instead of being assumed.  The
- * heavy lifting lives in libgpu_probe.so; this class shapes the answer and
- * compares it against the requirement list below.
+ * The only hard failure is a driver that cannot be loaded, cannot create a
+ * Vulkan instance, or enumerates no physical device at all.  Everything
+ * else - Vulkan 1.3, surface extensions, DXVK's device extensions, optional
+ * core features - is reported as an advisory so the user can still try the
+ * driver and fall back manually if it does not work.
  */
 
 package com.max2idea.android.limbo.driver;
@@ -160,8 +161,32 @@ public final class DriverProbe {
             }
         }
 
-        /** Required pieces reported as missing, empty when the driver is usable. */
+        /** True when at least one physical device was enumerated. */
+        public boolean hasDevice() {
+            return deviceName != null && !deviceName.isEmpty();
+        }
+
+        /**
+         * Pieces that genuinely make the driver unusable: no device to
+         * render on.  Extension and feature gaps are deliberately not in
+         * this list - see {@link #missingAdvisory()}.
+         */
         public List<String> missingRequired() {
+            List<String> missing = new ArrayList<>();
+            if (!ok)
+                return missing;
+            if (!hasDevice())
+                missing.add("物理设备");
+            return missing;
+        }
+
+        /**
+         * Everything the probe would like to see but cannot demand.  The
+         * platform loader under-reports on some vendors, and a name-level
+         * mismatch does not mean the capability is absent, so these are
+         * shown as a warning instead of disabling the entry.
+         */
+        public List<String> missingAdvisory() {
             List<String> missing = new ArrayList<>();
             if (!ok)
                 return missing;
@@ -175,8 +200,7 @@ public final class DriverProbe {
                 if (!hasDeviceExtension(extension))
                     missing.add(extension);
             }
-            for (String feature : missingCoreFeatures)
-                missing.add(feature);
+            missing.addAll(missingCoreFeatures);
             return missing;
         }
 
@@ -189,8 +213,12 @@ public final class DriverProbe {
             return missing;
         }
 
+        /**
+         * Pickable unless the probe itself failed or there is no device.
+         * Advisory gaps do not disqualify a driver.
+         */
         public boolean usableForVmvga() {
-            return ok && missingRequired().isEmpty();
+            return ok && hasDevice();
         }
     }
 

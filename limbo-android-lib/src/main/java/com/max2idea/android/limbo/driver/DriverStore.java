@@ -75,6 +75,10 @@ public final class DriverStore {
         public boolean probed;
         public List<String> missingRequired = new ArrayList<>();
         public List<String> missingOptional = new ArrayList<>();
+        /** Extension/feature names the probe did not see, but which do not
+         * disqualify the driver: vendors expose the same capability under
+         * different names and the platform loader may hide ICD extensions. */
+        public List<String> missingAdvisory = new ArrayList<>();
 
         public boolean isUser() {
             return !system && !builtin;
@@ -157,7 +161,7 @@ public final class DriverStore {
 
         if (probe == null) {
             info.version = "Vulkan 未知";
-            info.description = "正在检测系统 Vulkan 能力…";
+            info.description = "系统 Vulkan 驱动，vmvga 自动使用";
             info.usableForVmvga = true;
             return info;
         }
@@ -174,16 +178,24 @@ public final class DriverStore {
         info.probed = true;
         info.missingRequired = probe.missingRequired();
         info.missingOptional = probe.missingOptional();
-        if (probe.usableForVmvga()) {
-            info.description = info.missingOptional.isEmpty()
-                    ? "扩展齐全，可用于 vmvga"
-                    : "可用于 vmvga（" + info.missingOptional.size()
-                    + " 项可选扩展缺失）";
+        List<String> advisory = probe.missingAdvisory();
+        info.missingAdvisory = advisory;
+        if (!probe.usableForVmvga()) {
+            info.description = "检测失败：驱动没有可用的物理设备";
+            info.usableForVmvga = false;
+        } else if (advisory.isEmpty()) {
+            info.description = "扩展齐全，可用于 vmvga";
             info.usableForVmvga = true;
         } else {
-            info.description = "缺少 " + summarize(info.missingRequired)
-                    + "，无法用于 vmvga";
-            info.usableForVmvga = false;
+            /*
+             * Vendors expose the same capability under different names and
+             * the platform loader under-reports on some ROMs.  Do not turn
+             * a name-level gap into "unusable": tell the user what the probe
+             * did not see and let them decide.
+             */
+            info.description = "可用（探测未列出 " + summarize(advisory)
+                    + "，如出现异常可切回内置驱动）";
+            info.usableForVmvga = true;
         }
         return info;
     }
@@ -243,19 +255,21 @@ public final class DriverStore {
                 info.probed = true;
                 info.missingRequired = probe.missingRequired();
                 info.missingOptional = probe.missingOptional();
+                List<String> advisory = probe.missingAdvisory();
+                info.missingAdvisory = advisory;
                 if (!probe.ok) {
                     info.description = "检测失败：" + probe.error;
                     info.usableForVmvga = false;
-                } else if (probe.usableForVmvga()) {
-                    info.description = info.missingOptional.isEmpty()
-                            ? "扩展齐全，可用于 vmvga"
-                            : "可用于 vmvga（" + info.missingOptional.size()
-                            + " 项可选扩展缺失）";
-                } else {
-                    info.description = "缺少 "
-                            + summarize(info.missingRequired)
-                            + "，无法用于 vmvga";
+                } else if (!probe.usableForVmvga()) {
+                    info.description = "检测失败：驱动没有可用的物理设备";
                     info.usableForVmvga = false;
+                } else if (advisory.isEmpty()) {
+                    info.description = "扩展齐全，可用于 vmvga";
+                    info.usableForVmvga = true;
+                } else {
+                    info.description = "可用（探测未列出 " + summarize(advisory)
+                            + "，如出现异常可切回内置驱动）";
+                    info.usableForVmvga = true;
                 }
             } else if (TextUtils.isEmpty(info.description)) {
                 info.description = "尚未检测";
@@ -429,12 +443,33 @@ public final class DriverStore {
     /* --------------------------------------------------------------------- */
 
     /**
+     * Chooses the renderer driver from the GPU itself, with no user input:
+     * Qualcomm Adreno runs the bundled Mesa Turnip build, everything else
+     * (Mali, PowerVR, ...) goes through the platform Vulkan HAL.
+     *
+     * <p>Turnip is freedreno: it talks to kgsl and has no support for any
+     * other kernel driver, so it is pointless on a non-Adreno part.  The
+     * platform HAL on an Adreno device is the vendor blob, which on most
+     * ROMs lacks the headless surface DXVK needs, hence the split.</p>
+     */
+    public static DriverInfo autoDriver(Context context) {
+        if (ArchDefinitions.isAdrenoGpu()) {
+            DriverInfo turnip = builtinDriver(context);
+            if (turnip.library != null && turnip.library.isFile())
+                return turnip;
+            /* Broken install (stripped ABI): fall through to the platform
+             * driver instead of leaving vmvga without an ICD. */
+        }
+        return systemDriver(context);
+    }
+
+    /**
      * Writes the ICD manifest consumed by the bundled Khronos loader and
      * exports LIMBO_VULKAN_DRIVER for the HAL bridge.  Returns the selected
      * driver, or null when nothing usable is configured.
      */
     public static DriverInfo prepareVulkan(Context context) {
-        DriverInfo selected = getSelected(context);
+        DriverInfo selected = autoDriver(context);
         if (selected == null)
             selected = builtinDriver(context);
 
@@ -472,17 +507,16 @@ public final class DriverStore {
                 /*
                  * Platform driver.  It is a HAL library just like the
                  * AdrenoTools packages, so it goes through the same bridge.
-                 * Whether that is worth doing is decided by the probe: when
-                 * the driver demonstrably lacks the headless surface, fall
-                 * back to the bundled build instead of handing DXVK an ICD
-                 * that cannot create a swapchain.
+                 * This is the path every non-Adreno device takes; missing
+                 * extension names in the probe are not a reason to override
+                 * it, because vendors name the same capability differently
+                 * and the platform loader is not a faithful mirror of the
+                 * ICD.
                  */
                 File shim = new File(FileUtils.getNativeLibDir(context),
                         "libvulkan_hal_shim.so");
                 DriverProbe.Result probe = cachedSystemProbe(context);
-                boolean blocked = probe != null && probe.ok
-                        && !probe.usableForVmvga();
-                if (!blocked && shim.isFile() && selected.library != null
+                if (shim.isFile() && selected.library != null
                         && selected.library.isFile()) {
                     libraryPath = shim.getAbsolutePath();
                     useShim = true;
@@ -490,11 +524,13 @@ public final class DriverStore {
                             && !TextUtils.isEmpty(probe.apiVersion)
                             ? probe.apiVersion : "1.3.0";
                 } else {
-                    File library = new File(FileUtils.getNativeLibDir(context),
-                            "libvulkan_freedreno.so");
-                    if (library.isFile())
-                        libraryPath = library.getAbsolutePath();
-                    apiVersion = "1.4.354";
+                    /* No platform HAL to bridge to.  Do not fall back to
+                     * Turnip here: this branch is only reached on a
+                     * non-Adreno part, where freedreno cannot open a
+                     * device at all.  Leaving libraryPath null clears the
+                     * ICD instead of pointing it at a driver that will
+                     * fail to enumerate. */
+                    Log.w(TAG, "no platform Vulkan HAL available to bridge to");
                 }
             }
 
@@ -519,6 +555,10 @@ public final class DriverStore {
             if (dir != null && !dir.exists())
                 dir.mkdirs();
             writeAll(manifest, icd.toString(2));
+            Log.i(TAG, "Vulkan ICD -> " + libraryPath + " (api " + apiVersion
+                    + (useShim ? ", HAL bridge" : ", direct") + ", gpu "
+                    + (ArchDefinitions.isAdrenoGpu() ? "adreno" : "other")
+                    + ")");
             android.system.Os.setenv("LIMBO_VULKAN_ICD",
                     manifest.getAbsolutePath(), true);
 
@@ -570,6 +610,19 @@ public final class DriverStore {
         String preferred = systemProperty("ro.hardware.vulkan");
         File fallback = null;
 
+        /*
+         * Directory listing is not guaranteed: on some builds the app can
+         * read /vendor/lib64/hw but cannot enumerate it.  When the platform
+         * names its Vulkan HAL, probe that file directly first.
+         */
+        if (!TextUtils.isEmpty(preferred)) {
+            for (String dir : VULKAN_DIRS) {
+                File candidate = new File(dir, "vulkan." + preferred + ".so");
+                if (candidate.isFile())
+                    return candidate;
+            }
+        }
+
         for (String dir : VULKAN_DIRS) {
             File[] files = new File(dir).listFiles();
             if (files == null)
@@ -603,8 +656,11 @@ public final class DriverStore {
         }
     }
 
+    private static final int PROBE_CACHE_VERSION = 2;
+
     private static JSONObject probeToJson(DriverProbe.Result probe) throws Exception {
         JSONObject json = new JSONObject();
+        json.put("v", PROBE_CACHE_VERSION);
         json.put("ok", probe.ok);
         json.put("error", probe.error);
         json.put("device", probe.deviceName);
@@ -622,10 +678,11 @@ public final class DriverStore {
     }
 
     private static DriverProbe.Result probeFromJson(JSONObject json) {
-        /* Older builds cached only counters; without the extension lists the
-         * requirement check would report everything as missing.  Treat such
-         * entries as absent so the driver is probed again. */
-        if (!json.has("instanceList") || !json.has("deviceList"))
+        /* Entries written by an older build carry a different verdict
+         * model, and some only cached counters.  Treat them as absent so
+         * the driver is probed again with the current rules. */
+        if (!json.has("instanceList") || !json.has("deviceList")
+                || json.optInt("v", 0) < PROBE_CACHE_VERSION)
             return null;
 
         DriverProbe.Result probe = new DriverProbe.Result();

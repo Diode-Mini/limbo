@@ -1,0 +1,4555 @@
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/engine/core/dispatch.c b/accel/henge/engine/core/dispatch.c
+--- a/accel/henge/engine/core/dispatch.c	2026-12-07 16:25:09.443941401 +0800
++++ b/accel/henge/engine/core/dispatch.c	2026-12-06 13:13:53.330106624 +0800
+@@ -1,5 +1,11 @@
+ #include "dispatch.h"
+ 
++/* Limbo guest frequency accounting, defined in accel/tcg/cpu-exec.c.  The
++ * switch is consulted per block; when it is off this costs one predicted
++ * branch per block entry. */
++extern int limbo_cpu_freq_on;
++extern uint64_t limbo_henge_insns;
++
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
+ #include <sched.h>
+@@ -1469,6 +1475,9 @@
+         cpu->last_stub = 0;
+         cpu->icount++;
+         m->stats.blocks++;
++        if (limbo_cpu_freq_on) {
++            limbo_henge_insns += b->ninsns;
++        }
+         if (m->stats_interval && cpu->index == 0 && (m->stats.blocks & 0xfff) == 0) print_stats(cpu, 0);
+         if (m->gen_checks && ((uint64_t)(b->code - m->jit.base) >= m->jit.used || b->jit_gen != __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST)))
+             fprintf(stderr, "hengevm: cpu %u entering %p (rx+%llx, used %llx) for va %llx: block gen %u, now %u, maker %u\n", cpu->index, (void *)b->code, (unsigned long long)(b->code - m->jit.base) * 4, (unsigned long long)m->jit.used * 4, (unsigned long long)b->va, b->jit_gen, m->jit_gen, b->maker);
+@@ -1481,6 +1490,31 @@
+                             (unsigned long long)cpu->pc, (unsigned long long)cpu->sp, cpu->spsel);
+             }
+             hv_enter(cpu, b->code);
++            {
++                /* 诊断：块执行完，guest x16/x17 若成了 host 指针，说明翻译器漏了
++                   一个 host 值进 guest 寄存器。打印刚执行的那块，定位泄漏点。
++                   默认开启（命中即 bug，正常路径一行不输出）；HENGE_HOSTPTR=0 关闭。 */
++                static int leak_on = -1, leak_n;
++                if (leak_on < 0) leak_on = getenv("HENGE_HOSTPTR") ? atoi(getenv("HENGE_HOSTPTR")) : 1;
++                if (leak_on && leak_n < 200) {
++                    for (int rr = 16; rr <= 17; rr++) {
++                        uint64_t v = cpu->x[rr];
++                        const char *what = NULL;
++                        if (v - (uint64_t)(uintptr_t)m->jit.base < (uint64_t)m->jit.capacity * 4) what = "JIT";
++                        for (int i = 0; i < m->nram && !what; i++)
++                            if (v - (uint64_t)(uintptr_t)m->ram[i].host < m->ram[i].size &&
++                                m->ram[i].pa != (uint64_t)(uintptr_t)m->ram[i].host)
++                                what = "host RAM";
++                        if (!what && v - (uint64_t)(uintptr_t)cpu < sizeof *cpu) what = "HvCpu";
++                        if (what) {
++                            fprintf(stderr, "henge-leak: x%d=%llx (%s) after block %llx el%u exit %d\n",
++                                    rr, (unsigned long long)v, what,
++                                    (unsigned long long)b->va, cpu->el, cpu->exit_reason);
++                            leak_n++;
++                        }
++                    }
++                }
++            }
+             if (inw && getenv("HENGE_AUTH_TRACE")) {
+                 static int n;
+                 if (n++ < 30)
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/engine/core/exception.c b/accel/henge/engine/core/exception.c
+--- a/accel/henge/engine/core/exception.c	2026-12-07 16:25:09.443941401 +0800
++++ b/accel/henge/engine/core/exception.c	2026-12-05 23:49:47.338522386 +0800
+@@ -117,6 +117,75 @@
+ void hv_raise_sync(HvCpu *cpu, uint32_t ec, uint32_t iss, uint64_t far, uint64_t pc) {
+     int set_far = ec == HV_EC_PC_ALIGN || ec == HV_EC_IABT_LOWER || ec == HV_EC_IABT_SAME ||
+                   ec == HV_EC_DABT_LOWER || ec == HV_EC_DABT_SAME;
++    /* TEMPORARY bring-up.  Every synchronous exception the engine injects lands
++       here, and EDK2 answers one by printing to the serial port and parking in
++       CpuDeadLoop -- which on this port looked exactly like a guest that never
++       started.  Bounded so an abort storm cannot fill the log.  Remove with the
++       rest of the diagnostics once the guest boots. */
++    if (cpu->m && cpu->m->log) {
++        static int n;
++        if (n++ < 24) {
++            fprintf(stderr, "henge-exc: pc=%llx el%u ec=%02x iss=%06x far=%llx vbar=%llx\n",
++                    (unsigned long long)pc, cpu->el, ec, iss & 0x1ffffff,
++                    (unsigned long long)far,
++                    (unsigned long long)cpu->vbar_el1);
++            /* Full register file: an abort in the guest's decompressor is
++               only diagnosable from the base/index pair that produced the
++               faulting address (x16/x3 for LZMA), not from pc alone. */
++            fprintf(stderr, "henge-regs:"
++                    " x0=%llx x1=%llx x2=%llx x3=%llx x4=%llx x5=%llx"
++                    " x6=%llx x7=%llx x8=%llx x9=%llx x10=%llx x11=%llx"
++                    " x12=%llx x13=%llx x14=%llx x15=%llx x16=%llx x17=%llx"
++                    " x18=%llx x19=%llx x20=%llx x21=%llx x22=%llx x23=%llx"
++                    " x24=%llx x25=%llx x26=%llx x27=%llx x28=%llx x29=%llx"
++                    " x30=%llx sp=%llx\n",
++                    (unsigned long long)cpu->x[0], (unsigned long long)cpu->x[1],
++                    (unsigned long long)cpu->x[2], (unsigned long long)cpu->x[3],
++                    (unsigned long long)cpu->x[4], (unsigned long long)cpu->x[5],
++                    (unsigned long long)cpu->x[6], (unsigned long long)cpu->x[7],
++                    (unsigned long long)cpu->x[8], (unsigned long long)cpu->x[9],
++                    (unsigned long long)cpu->x[10], (unsigned long long)cpu->x[11],
++                    (unsigned long long)cpu->x[12], (unsigned long long)cpu->x[13],
++                    (unsigned long long)cpu->x[14], (unsigned long long)cpu->x[15],
++                    (unsigned long long)cpu->x[16], (unsigned long long)cpu->x[17],
++                    (unsigned long long)cpu->x[18], (unsigned long long)cpu->x[19],
++                    (unsigned long long)cpu->x[20], (unsigned long long)cpu->x[21],
++                    (unsigned long long)cpu->x[22], (unsigned long long)cpu->x[23],
++                    (unsigned long long)cpu->x[24], (unsigned long long)cpu->x[25],
++                    (unsigned long long)cpu->x[26], (unsigned long long)cpu->x[27],
++                    (unsigned long long)cpu->x[28], (unsigned long long)cpu->x[29],
++                    (unsigned long long)cpu->x[30], (unsigned long long)cpu->sp);
++            /* Data abort in a guest decompressor: sample the input and output
++               windows so the log shows whether the compressed stream itself
++               was already wrong (pflash read) or only the decode state ran
++               off.  x2/x16 are the LZMA in/out pointers. */
++            if ((ec == HV_EC_DABT_LOWER || ec == HV_EC_DABT_SAME) && cpu->m) {
++                static const int probe[2] = {2, 16};
++                for (int k = 0; k < 2; k++) {
++                    uint64_t addr = cpu->x[probe[k]];
++                    uint8_t b[16];
++                    if (addr && hv_phys_read(cpu->m, addr, b, sizeof(b)) == 0) {
++                        fprintf(stderr, "henge-mem x%d=%llx:",
++                                probe[k], (unsigned long long)addr);
++                        for (unsigned i = 0; i < sizeof(b); i++)
++                            fprintf(stderr, " %02x", b[i]);
++                        fprintf(stderr, "\n");
++                    }
++                }
++                /* x0 是解压器状态 CLzmaDec *：+16 处就是 p->dic。若那里已经是
++                   host 指针，坏的是 guest 内存；否则坏的是 ldp 的翻译。 */
++                {
++                    uint8_t pb[64];
++                    if (cpu->x[0] && hv_phys_read(cpu->m, cpu->x[0], pb, sizeof(pb)) == 0) {
++                        fprintf(stderr, "henge-pstruct x0=%llx:", (unsigned long long)cpu->x[0]);
++                        for (unsigned i = 0; i < sizeof(pb); i++)
++                            fprintf(stderr, " %02x", pb[i]);
++                        fprintf(stderr, "\n");
++                    }
++                }
++            }
++        }
++    }
+     hv_take_exception(cpu, HV_EXC_SYNC, ec << 26 | 1u << 25 | (iss & 0x1ffffff), far, set_far, pc);
+ }
+ 
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/engine/core/machine.c b/accel/henge/engine/core/machine.c
+--- a/accel/henge/engine/core/machine.c	2026-12-07 16:25:09.443941401 +0800
++++ b/accel/henge/engine/core/machine.c	2026-12-05 23:52:54.279894150 +0800
+@@ -56,6 +56,9 @@
+        always has, so its behaviour must not change. A host that owns the ID
+        registers lowers this to whatever it advertises. */
+     m->feat_lse = 1;
++    /* 诊断：HV_SLOW_MEM=1 时每条 load/store 都走 C 模拟而不是 JIT 快路径，
++       用来二分"访存翻译错"和"别的路径错"。 */
++    m->slow_mem = getenv("HV_SLOW_MEM") ? atoi(getenv("HV_SLOW_MEM")) : 0;
+     /* The TLB layout (cpu.h): HV_TLBT from the environment here too, so the Mac tool and the tests can pick it. */
+     hv_knob[HV_K_TLBT] = getenv("HV_TLBT") ? atoi(getenv("HV_TLBT")) : 1; /* table-major unless asked: 9-20% faster in 5 of 6 paired rounds of the mix */
+     hv_tlb_tmajor = hv_knob[HV_K_TLBT] != 0;
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/henge-accel.c b/accel/henge/henge-accel.c
+--- a/accel/henge/henge-accel.c	2026-12-07 16:25:09.468942156 +0800
++++ b/accel/henge/henge-accel.c	2026-11-29 13:13:53.677651082 +0800
+@@ -915,6 +915,14 @@
+      */
+     hv_engine_set_tick(h->m, henge_tick_delta24, h);
+ 
++    /* TEMPORARY bring-up -- remove once the guest boots.  Level 1 prints every
++     * injected synchronous exception (ec/iss/far/pc) plus the engine's own
++     * undefined-instruction and unknown-HVC reports.  That is the only way to
++     * learn why EDK2 reaches its DefaultExceptionHandler: the guest prints the
++     * faulting address to a serial port the app discards and then parks in
++     * CpuDeadLoop at pc 0x5088. */
++    hv_engine_set_log(h->m, 1);
++
+     /*
+      * stats_interval: counting always on, printing off unless asked.
+      *
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/henge-accel-ops.c b/accel/henge/henge-accel-ops.c
+--- a/accel/henge/henge-accel-ops.c	2026-12-07 16:25:09.450941612 +0800
++++ b/accel/henge/henge-accel-ops.c	2026-11-29 13:07:13.397488024 +0800
+@@ -47,6 +47,15 @@
+ #define HV_MAX_CPUS_SHIM 8
+ 
+ /*
++ * TEMPORARY bring-up: always emit one heartbeat line per vCPU per second from
++ * the kicker thread.  Android has no way to set HENGE_HEART in the app's
++ * environment, and a vCPU wedged inside the engine cannot print anything
++ * itself -- that is exactly the state being diagnosed.  Remove with the rest
++ * of the diagnostics once the guest boots.
++ */
++#define HENGE_HEART_DEFAULT 1
++
++/*
+  * HvCpu -> CPUState, by engine index, so the read-through hook can get from
+  * what the engine hands it to the flag QEMU owns.
+  *
+@@ -371,9 +380,13 @@
+             if ((++ticks % 2000) == 0)   /* ~5 s at the default 2.5 ms period */
+                 hv_gicv3_iar_lat_dump();
+         }
+-        if (getenv("HENGE_HEART")) {
++        if (HENGE_HEART_DEFAULT || getenv("HENGE_HEART")) {
+             static uint64_t beats;
+-            if (++beats % 200 == 0) {
++            static uint64_t last_blocks;
++            if (++beats % 400 == 0) {   /* ~1 s at the default 2.5 ms period */
++                uint64_t now_blocks = hv_engine_blocks(m);
++                uint64_t rate = now_blocks - last_blocks;
++                last_blocks = now_blocks;
+                 for (int ci = 0; ci < 8; ci++) {
+                     CPUState *k = qemu_get_cpu(ci);
+                     HvCpu *hc = k ? henge_cpu_of(k) : NULL;
+@@ -383,14 +396,22 @@
+                     }
+                     hv_engine_get_cpu_state(hc, &pc, &daif, &el);
+                     fprintf(stderr, "henge-heart: cpu%d pc=%llx daif=%llx el=%llu "
+-                            "halted=%d off=%d runs=%llu line=%d ireq=%x lstate=%x\n",
++                            "halted=%d off=%d runs=%llu line=%d ireq=%x lstate=%x "
++                            "blocks/s=%llu\n",
+                             ci, (unsigned long long)pc, (unsigned long long)daif,
+                             (unsigned long long)el, (int)k->halted,
+                             hv_engine_cpu_off(hc),
+                             (unsigned long long)henge_vcpu_runs[ci],
+                             henge_auth_active() ? henge_auth_line(ci, 0) : -1,
+                             (unsigned)k->interrupt_request,
+-                            (unsigned)ARM_CPU(k)->env.irq_line_state);
++                            (unsigned)ARM_CPU(k)->env.irq_line_state,
++                            (unsigned long long)rate);
++                    /* Only the boot CPU, and only while it is the one being
++                     * diagnosed: two lines per second is enough to see a
++                     * frozen pc without drowning the log. */
++                    if (ci == 0) {
++                        hv_engine_dump_cpu(m, 0);
++                    }
+                     /*
+                      * HENGE_HEART_STACK=1: walk the guest's own stack out of
+                      * RAM.  A spin inside one block (a poll loop, a udelay)
+@@ -928,6 +949,36 @@
+                 r = hv_run(cpu);
+                 ex[cix].runs++;
+                 if (cix < 8) __atomic_add_fetch(&henge_vcpu_runs[cix], 1, __ATOMIC_RELAXED);
++                /*
++                 * TEMPORARY bring-up heartbeat.  Remove with the rest of the
++                 * diagnostics once the guest boots.
++                 *
++                 * print_stats() is gated on 4096 *committed* blocks, so a
++                 * vCPU that never executes -- a first fetch that faults, an
++                 * exception loop, a halt it never leaves -- produces a log
++                 * with nothing after "thread start" and no way to tell those
++                 * three apart.  This line answers exactly one question per
++                 * second: where is the pc, and what did hv_run return.
++                 *
++                 * Bounded to the first 40 lines per CPU so a wedged vCPU
++                 * cannot fill the ring buffer.
++                 */
++                {
++                    static int hb_n[HV_MAX_CPUS_SHIM];
++                    static int64_t hb_t[HV_MAX_CPUS_SHIM];
++                    int64_t hb_now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++                    if (hb_n[cix] < 40 && hb_now - hb_t[cix] >= 1000000000LL) {
++                        hb_t[cix] = hb_now;
++                        hb_n[cix]++;
++                        fprintf(stderr, "henge-hb: cpu%u pc=%llx r=%d halted=%d "
++                                "runs=%llu\n",
++                                (unsigned)cs->cpu_index,
++                                (unsigned long long)hv_engine_cpu_pc(
++                                    henge_accel_machine(), (int)cs->cpu_index),
++                                r, (int)cs->halted,
++                                (unsigned long long)ex[cix].runs);
++                    }
++                }
+                 if (henge_auth_active() && getenv("HENGE_AUTH_TRACE")) {
+                     static int n[HV_MAX_CPUS_SHIM];
+                     if (cix < HV_MAX_CPUS_SHIM && n[cix]++ < 20)
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/henge-engine.c b/accel/henge/henge-engine.c
+--- a/accel/henge/henge-engine.c	2026-12-07 16:25:09.451941642 +0800
++++ b/accel/henge/henge-engine.c	2026-11-29 13:13:43.847303256 +0800
+@@ -659,6 +659,25 @@
+     return m ? m->access_pc : 0;
+ }
+ 
++/*
++ * Bring-up aid: the live pc of a vCPU, read without touching QEMU's snapshot.
++ *
++ * hv_engine_save_state() is the only other way to see where a vCPU is, and it
++ * overwrites CPUARMState -- the wrong tool for a periodic probe, and unusable
++ * while the vCPU is inside the engine.  A vCPU that never commits a block is
++ * invisible otherwise: print_stats() only fires every 4096 committed blocks,
++ * so "the guest never executed an instruction" and "the guest is spinning in
++ * an exception loop" both produce a completely silent log.
++ *
++ * Returns ~0ull when the index has no CPU, so a caller can tell that apart
++ * from a genuine pc of 0 (the reset vector).
++ */
++uint64_t hv_engine_cpu_pc(const HvMachine *m, int cpu_index)
++{
++    if (!m || cpu_index < 0 || cpu_index >= HV_MAX_CPUS) return ~0ull;
++    return m->cpus[cpu_index] ? m->cpus[cpu_index]->pc : ~0ull;
++}
++
+ /* ------------------------------------------------------------------ */
+ /* The time base                                                       */
+ /* ------------------------------------------------------------------ */
+@@ -1431,6 +1450,77 @@
+     return cpu ? cpu->sp : 0;
+ }
+ 
++/* TEMPORARY bring-up: the engine's own diagnostic gate.  `m->log` is read in
++ * three places (undefined instruction, unknown HVC, a slow-memory path) but was
++ * never assigned anywhere in the port, so all three had been dead code.  Level
++ * 1 turns on those prints plus the per-exception line in hv_raise_sync().
++ * Level 4 also enables the per-block host-pointer scan -- deliberately not used
++ * here, it costs 31 comparisons per block.  Remove with the rest of the
++ * diagnostics once the guest boots. */
++void hv_engine_set_log(HvMachine *m, int level)
++{
++    if (m) {
++        m->log = level;
++    }
++}
++
++/* TEMPORARY bring-up: monotonic count of committed blocks, for the kicker's
++ * per-second rate line.  Remove with the rest of the diagnostics. */
++uint64_t hv_engine_blocks(HvMachine *m)
++{
++    return m ? __atomic_load_n(&m->stats.blocks, __ATOMIC_RELAXED) : 0;
++}
++
++/*
++ * TEMPORARY bring-up dump, called from the kicker thread once a second.  The
++ * vCPU itself cannot print while it is wedged inside the engine, and "pc alone"
++ * is not enough to tell an exception loop from a spin on a device: the vector
++ * base, the exception return address and the MMU enable bit together say which
++ * of the two it is.  Remove with the rest of the diagnostics.
++ */
++void hv_engine_dump_cpu(HvMachine *m, int index)
++{
++    HvCpu *cpu;
++
++    if (!m || index < 0 || index >= HV_MAX_CPUS) {
++        return;
++    }
++    cpu = m->cpus[index];
++    if (!cpu) {
++        return;
++    }
++    fprintf(stderr, "henge-dump%d: pc=%llx el=%u daif=%llx spsr=%llx elr=%llx "
++            "esr=%llx far=%llx vbar=%llx sctlr=%llx tcr=%llx ttbr0=%llx "
++            "ttbr1=%llx x0=%llx x1=%llx x30=%llx halted=%d\n",
++            index,
++            (unsigned long long)cpu->pc, cpu->el,
++            (unsigned long long)cpu->daif,
++            (unsigned long long)cpu->spsr_el1,
++            (unsigned long long)cpu->elr_el1,
++            (unsigned long long)cpu->esr_el1,
++            (unsigned long long)cpu->far_el1,
++            (unsigned long long)cpu->vbar_el1,
++            (unsigned long long)cpu->sctlr_el1,
++            (unsigned long long)cpu->tcr_el1,
++            (unsigned long long)cpu->ttbr0_el1,
++            (unsigned long long)cpu->ttbr1_el1,
++            (unsigned long long)cpu->x[0],
++            (unsigned long long)cpu->x[1],
++            (unsigned long long)cpu->x[30],
++            (int)cpu->halted);
++    fprintf(stderr, "henge-recent%d:", index);
++    for (int k = 0; k < 16; k++) {
++        fprintf(stderr, " %llx",
++                (unsigned long long)m->stats.recent[(m->stats.nrecent + k) & 15]);
++    }
++    fprintf(stderr, "  (why: br %llu sys %llu exc %llu irq %llu chained %llu)\n",
++            (unsigned long long)m->stats.why[5],
++            (unsigned long long)m->stats.why[0],
++            (unsigned long long)m->stats.why[2],
++            (unsigned long long)m->stats.why[3],
++            (unsigned long long)m->stats.why[4]);
++}
++
+ uint64_t hv_engine_get_irq_injections(HvCpu *cpu)
+ {
+     if (!cpu) {
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c	2026-10-29 03:57:39.000000000 +0800
++++ b/accel/tcg/cpu-exec.c	2026-12-06 13:13:53.282107165 +0800
+@@ -37,6 +37,7 @@
+ #include "exec/log.h"
+ #include "qemu/main-loop.h"
+ #include "exec/icount.h"
++#include "exec/tb-flush.h"
+ #include "exec/replay-core.h"
+ #include "system/tcg.h"
+ #include "exec/helper-proto-common.h"
+@@ -50,6 +51,80 @@
+ #include "accel/tcg/iommu.h"
+ #endif
+ 
++/*
++ * Limbo guest CPU frequency accounting.
++ *
++ * The counter has to be bumped from inside the generated code: with TB
++ * chaining a chain of blocks runs without ever returning to the C loop,
++ * so counting after cpu_tb_exec() only sees the first block of each
++ * chain.  gen_tb_start() therefore emits "limbo_insn_count += num_insns"
++ * with the immediate patched in by gen_tb_end(), and each vCPU writes
++ * only its own CPUState field, so MTTCG needs no atomics.
++ *
++ * limbo_cpu_freq_total() is exported for the Java layer, which samples
++ * the sum once a second and divides by wall time: instructions per
++ * microsecond is numerically MHz.
++ */
++int limbo_cpu_freq_on;
++
++/* Instructions executed by the henge accel.  It has its own CPU type and its
++   own JIT, so it keeps a single counter here; only one henge machine runs in
++   a process, and its vCPUs, if any, share it. */
++uint64_t limbo_henge_insns;
++
++void limbo_cpu_freq_set(int on)
++{
++    CPUState *cpu;
++
++    if (limbo_cpu_freq_on == on) {
++        return;
++    }
++    limbo_cpu_freq_on = 0;
++    CPU_FOREACH(cpu) {
++        cpu->limbo_insn_count = 0;
++    }
++    limbo_cpu_freq_on = on;
++}
++
++uint64_t limbo_cpu_freq_total(void)
++{
++    CPUState *cpu;
++    uint64_t total = 0;
++
++    CPU_FOREACH(cpu) {
++        total += cpu->limbo_insn_count;
++    }
++    total += limbo_henge_insns;
++    return total;
++}
++
++#ifdef LIMBO_FREQ_TEST
++#include <pthread.h>
++static void *limbo_freq_test_thread(void *arg)
++{
++    int i;
++
++    (void)arg;
++    for (i = 0; i < 8; i++) {
++        g_usleep(G_USEC_PER_SEC);
++        fprintf(stderr, "[freqtest] total=%" PRIu64 "\n",
++                limbo_cpu_freq_total());
++    }
++    return NULL;
++}
++
++__attribute__((constructor)) static void limbo_freq_test_init(void)
++{
++    pthread_t t;
++
++    if (!getenv("LIMBO_FREQ_TEST")) {
++        return;
++    }
++    limbo_cpu_freq_on = 1;
++    pthread_create(&t, NULL, limbo_freq_test_thread, NULL);
++}
++#endif
++
+ /* -icount align implementation. */
+ 
+ typedef struct SyncClocks {
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/tcg/translator.c b/accel/tcg/translator.c
+--- a/accel/tcg/translator.c	2026-10-29 03:57:39.000000000 +0800
++++ b/accel/tcg/translator.c	2026-12-06 13:02:10.621036518 +0800
+@@ -21,6 +21,11 @@
+ #include "disas/disas.h"
+ #include "tb-internal.h"
+ 
++/* Limbo guest frequency accounting, defined in cpu-exec.c.  Read here at
++   translation time: blocks generated while the switch is off carry no
++   accounting code at all. */
++extern int limbo_cpu_freq_on;
++
+ static void set_can_do_io(DisasContextBase *db, bool val)
+ {
+     QEMU_BUILD_BUG_ON(sizeof_field(CPUState, neg.can_do_io) != 1);
+@@ -40,11 +45,32 @@
+     return true;
+ }
+ 
+-static TCGOp *gen_tb_start(DisasContextBase *db, uint32_t cflags)
++static TCGOp *gen_tb_start(DisasContextBase *db, uint32_t cflags,
++                           TCGOp **limbo_insn_op)
+ {
+     TCGv_i32 count = NULL;
+     TCGOp *icount_start_insn = NULL;
+ 
++    *limbo_insn_op = NULL;
++
++    /*
++     * Limbo guest frequency accounting.  The immediate is a placeholder:
++     * gen_tb_end() knows how many instructions the block really has and
++     * patches it in, exactly like the icount sub below.  Emitting this in
++     * the block itself (rather than counting after cpu_tb_exec) is what
++     * makes chained blocks count too.
++     */
++    if (limbo_cpu_freq_on) {
++        const intptr_t off = offsetof(CPUState, limbo_insn_count)
++                             - sizeof(CPUState);
++        TCGv_i64 cnt = tcg_temp_new_i64();
++
++        tcg_gen_ld_i64(cnt, tcg_env, off);
++        tcg_gen_add_i64(cnt, cnt, tcg_constant_i64(0));
++        *limbo_insn_op = tcg_last_op();
++        tcg_gen_st_i64(cnt, tcg_env, off);
++    }
++
+     if ((cflags & CF_USE_ICOUNT) || !(cflags & CF_NOIRQ)) {
+         count = tcg_temp_new_i32();
+         tcg_gen_ld_i32(count, tcg_env,
+@@ -86,8 +112,15 @@
+ }
+ 
+ static void gen_tb_end(const TranslationBlock *tb, uint32_t cflags,
+-                       TCGOp *icount_start_insn, int num_insns)
++                       TCGOp *icount_start_insn, TCGOp *limbo_insn_op,
++                       int num_insns)
+ {
++    if (limbo_insn_op) {
++        /* Fill in the instruction count placeholder emitted above. */
++        tcg_set_insn_param(limbo_insn_op, 2,
++                           tcgv_i64_arg(tcg_constant_i64(num_insns)));
++    }
++
+     if (cflags & CF_USE_ICOUNT) {
+         /*
+          * Update the num_insn immediate parameter now that we know
+@@ -125,6 +158,7 @@
+ {
+     uint32_t cflags = tb_cflags(tb);
+     TCGOp *icount_start_insn;
++    TCGOp *limbo_insn_op;
+     TCGOp *first_insn_start = NULL;
+     bool plugin_enabled;
+ 
+@@ -149,7 +183,7 @@
+     tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
+ 
+     /* Start translating.  */
+-    icount_start_insn = gen_tb_start(db, cflags);
++    icount_start_insn = gen_tb_start(db, cflags, &limbo_insn_op);
+     ops->tb_start(db, cpu);
+     tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
+ 
+@@ -205,7 +239,7 @@
+ 
+     /* Emit code to exit the TB, as indicated by db->is_jmp.  */
+     ops->tb_stop(db, cpu);
+-    gen_tb_end(tb, cflags, icount_start_insn, db->num_insns);
++    gen_tb_end(tb, cflags, icount_start_insn, limbo_insn_op, db->num_insns);
+ 
+     /*
+      * Manage can_do_io for the translation block: set to false before
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/include/vmware_vga_dxvk.h b/hw/display/include/vmware_vga_dxvk.h
+--- a/hw/display/include/vmware_vga_dxvk.h	2026-12-07 16:25:09.489942790 +0800
++++ b/hw/display/include/vmware_vga_dxvk.h	2026-12-01 08:05:55.423732136 +0800
+@@ -105,6 +105,8 @@
+ 
+ VMSVGA3DDxvk *vmsvga3d_dxvk_create(uint32_t width, uint32_t height,
+                                     bool debug, Error **errp);
++/* Replay the DXVK log files into stderr so they reach logcat. */
++void vmsvga3d_dxvk_dump_logs(void);
+ /* Drop guest-owned backend objects while keeping the renderer devices alive. */
+ void vmsvga3d_dxvk_reset_guest_objects(VMSVGA3DDxvk *dxvk,
+                                         bool reset_d3d11_state);
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_3d.c b/hw/display/vmware_vga_3d.c
+--- a/hw/display/vmware_vga_3d.c	2026-12-07 16:25:09.479942488 +0800
++++ b/hw/display/vmware_vga_3d.c	2026-12-06 17:50:14.035600672 +0800
+@@ -44,6 +44,10 @@
+ #include "system/address-spaces.h"
+ #include "system/memory_cached.h"
+ 
++/* Rectangle content probe.  Defined early because both the legacy PRESENT
++ * and ScreenTarget publication paths use it. */
++
++
+ _Static_assert(sizeof(SVGA3dCmdDefineGBSurface) == 36,
+                "SVGA3dCmdDefineGBSurface wire size");
+ _Static_assert(sizeof(SVGA3dCmdDefineGBSurface_v2) == 44,
+@@ -370,6 +374,80 @@
+     uint8_t *data;
+ } VMSVGA3DSurfaceImage;
+ 
++typedef struct VMSVGA3DRectProbe {
++    uint64_t sampled;
++    uint64_t nonzero;
++    uint32_t first;
++} VMSVGA3DRectProbe;
++
++/*
++ * Sample a box of the CPU shadow and report how much of it is non-zero.
++ *
++ * This is the measurement that decides whether a presentation carries an
++ * image at all.  A 64x64 grid is dense enough that a window frame, a title bar
++ * or a taskbar is always hit, while staying cheap enough to run on every
++ * presented rectangle.
++ */
++static bool vmsvga3d_surface_rect_probe(const VMSVGA3DSurfaceImage *image,
++                                        const SVGA3dCopyRect *copy,
++                                        uint32_t bytes_per_pixel,
++                                        VMSVGA3DRectProbe *probe)
++{
++    uint32_t step_x;
++    uint32_t step_y;
++    uint32_t gx;
++    uint32_t gy;
++
++    if (probe != NULL) {
++        probe->sampled = 0;
++        probe->nonzero = 0;
++        probe->first = 0;
++    }
++
++    if (image == NULL || image->data == NULL || copy == NULL ||
++        image->pitch == 0 || bytes_per_pixel == 0) {
++        return false;
++    }
++
++    step_x = MAX(1u, copy->w / 64u);
++    step_y = MAX(1u, copy->h / 64u);
++
++    for (gy = 0; gy < copy->h; gy += step_y) {
++        const uint8_t *row = image->data +
++            (size_t)(copy->y + gy) * (size_t)image->pitch +
++            (size_t)copy->x * bytes_per_pixel;
++
++        for (gx = 0; gx < copy->w; gx += step_x) {
++            const uint8_t *p = row + (size_t)gx * bytes_per_pixel;
++            bool nonzero;
++
++            if (bytes_per_pixel >= 4) {
++                nonzero = p[0] != 0 || p[1] != 0 || p[2] != 0;
++            } else if (bytes_per_pixel == 2) {
++                nonzero = p[0] != 0 || p[1] != 0;
++            } else {
++                nonzero = p[0] != 0;
++            }
++
++            if (probe != NULL) {
++                if (probe->sampled == 0) {
++                    probe->first = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
++                                   ((uint32_t)p[2] << 16) |
++                                   ((uint32_t)p[3] << 24);
++                }
++                probe->sampled++;
++                if (nonzero) {
++                    probe->nonzero++;
++                }
++            } else if (nonzero) {
++                return false;
++            }
++        }
++    }
++
++    return probe == NULL ? true : probe->nonzero == 0;
++}
++
+ typedef struct vmsvga3d_surface_s {
+     uint32_t sid;
+     SVGA3dSurfaceAllFlags surface_flags;
+@@ -537,6 +615,13 @@
+     uint32_t active_screen_target_sid;
+     uint32_t screen_target_dirty_sid;
+     uint32_t screen_target_dirty_count;
++    /* Draw outcome counters.  Every guest draw goes through the validation
++     * helper and then the D3D9 executor; either can decline silently, which
++     * leaves a perfectly healthy command stream producing black frames. */
++    uint64_t draw_state_ok;
++    uint64_t draw_state_fail;
++    uint64_t draw_gpu_ok;
++    uint64_t draw_gpu_fail;
+     SVGA3dRect screen_target_dirty_rects[VMSVGA3D_SCREEN_TARGET_DAMAGE_RECTS];
+     bool screen_target_barrier_active;
+     uint32_t screen_target_barrier_sid;
+@@ -2702,7 +2787,16 @@
+     }
+ }
+ 
+-static void vmsvga3d_renderer_realize(struct vmsvga_state_s *s)
++/*
++ * Brings up the 3D renderer when the device was created with 3d=on.
++ *
++ * There is deliberately no fallback to 2D here: 3D is a device property the
++ * user selects explicitly, so a renderer that cannot start must fail the
++ * device instead of silently presenting an SVGA II without 3D.  Guests then
++ * see a startup error rather than a working desktop with a dead 3D stack.
++ * Use "vmvga,3d=off" (the VMware SVGA II entry) for the 2D-only device.
++ */
++static bool vmsvga3d_renderer_realize(struct vmsvga_state_s *s, Error **errp)
+ {
+     Error *local_err = NULL;
+ 
+@@ -2735,7 +2829,7 @@
+     s->dxvk = NULL;
+ 
+     if (!s->enable_3d) {
+-        return;
++        return true;
+     }
+ 
+     s->dxvk = vmsvga3d_dxvk_create(
+@@ -2746,33 +2840,20 @@
+         vmsvga3d_renderer_surface_renderer_set(s, s->dxvk, false);
+         s->svga3d_capable = true;
+         s->svga3d_dx_capable = vmsvga3d_dxvk_d3d11_ready(s->dxvk);
+-    } else {
+-        VMSVGA3DDxvk *diagnostic_dxvk = NULL;
+-        Error *diagnostic_err = NULL;
+-
+-        vmsvga3d_dxvk_destroy(s->dxvk);
+-        s->dxvk = NULL;
++        return true;
++    }
+ 
+-        fprintf(stderr,
+-                "VMVGA: warning: 3D acceleration was requested, but DXVK "
+-                "initialization failed: %s\n",
+-                local_err != NULL ? error_get_pretty(local_err) :
+-                                    "unknown error");
++    vmsvga3d_dxvk_destroy(s->dxvk);
++    s->dxvk = NULL;
++    vmsvga3d_dxvk_dump_logs();
+ 
+-        if (!s->debug) {
+-            fprintf(stderr,
+-                    "VMVGA: retrying DXVK initialization with diagnostics "
+-                    "enabled:\n");
+-            diagnostic_dxvk = vmsvga3d_dxvk_create(
+-                s->active_valid ? s->active_width : 0,
+-                s->active_valid ? s->active_height : 0, true,
+-                &diagnostic_err);
+-            vmsvga3d_dxvk_destroy(diagnostic_dxvk);
+-            error_free(diagnostic_err);
+-        }
++    if (local_err != NULL) {
++        error_propagate(errp, local_err);
++    } else {
++        error_setg(errp, "3D acceleration was requested, but DXVK "
++                         "initialization failed");
+     }
+-
+-    error_free(local_err);
++    return false;
+ }
+ 
+ static void vmsvga3d_renderer_unrealize(struct vmsvga_state_s *s)
+@@ -3519,6 +3600,13 @@
+     state->surfaces[sid] = surface;
+     vmsvga3d_surface_account_add(state, surface);
+ 
++    vmsvga_diag("SURF+ sid=%u fmt=%u flags=0x%08x mips=%u %ux%u redef=%u",
++                sid, surface->format, (unsigned)surface->surface_flags,
++                surface->mip_count,
++                surface->mip_count != 0 ? surface->mips[0].size.width : 0,
++                surface->mip_count != 0 ? surface->mips[0].size.height : 0,
++                redefined ? 1u : 0u);
++
+     VMVGA_TRACE_LOCAL(
+         VMVGA_TRACE_3D,
+         "SURFACE result=OK sid=%u format=%u flags=0x%016" PRIx64 " mips=%u "
+@@ -3748,6 +3836,13 @@
+     state->surfaces[sid] = surface;
+     vmsvga3d_surface_account_add(state, surface);
+ 
++    vmsvga_diag("SURF+ sid=%u fmt=%u flags=0x%08x mips=%u %ux%u gb=%u",
++                sid, surface->format, (unsigned)surface->surface_flags,
++                surface->mip_count,
++                surface->mip_count != 0 ? surface->mips[0].size.width : 0,
++                surface->mip_count != 0 ? surface->mips[0].size.height : 0,
++                surface->guest_backed ? 1u : 0u);
++
+     VMVGA_TRACE_LOCAL(
+         VMVGA_TRACE_3D,
+         "2D-SURFACE result=OK sid=%u format=%u flags=0x%016" PRIx64 " mips=%u "
+@@ -4217,6 +4312,7 @@
+ 
+     vmsvga3d_surface_free(surface);
+     state->surfaces[sid] = NULL;
++    vmsvga_diag("SURF- sid=%u", sid);
+ }
+ 
+ static bool vmsvga3d_handle_surface_define(struct vmsvga_state_s *s,
+@@ -4732,7 +4828,24 @@
+                 memcpy(context->vertex_decls, body + 1,
+                        count * sizeof(SVGA3dVertexElement));
+                 context->num_vertex_decls = count;
++                {
++                    const SVGA3dVertexElement *e0 G_GNUC_UNUSED =
++                        count > 0 ? (const SVGA3dVertexElement *)(body + 1)
++                                  : NULL;
++                    vmsvga_diag("VDECL cid=%u n=%u size=%u ok=1 e0=s%u/t%u/m%u/"
++                                "u%u/i%u/off%u",
++                                body->cid, count, size,
++                                e0 ? e0->stream : 0, e0 ? e0->type : 0,
++                                e0 ? e0->method : 0, e0 ? e0->usage : 0,
++                                e0 ? e0->usageIndex : 0,
++                                e0 ? e0->streamOffset : 0);
++                }
+             }
++        } else {
++            vmsvga_diag("VDECL cid=%u n=%u size=%u ok=0 need=%zu", body->cid,
++                        count, size,
++                        sizeof(*body) + (size_t)count *
++                                            sizeof(SVGA3dVertexElement));
+         }
+     }
+ 
+@@ -4770,7 +4883,24 @@
+                 memcpy(context->vertex_streams, streams,
+                        count * sizeof(SVGA3dVertexStream));
+                 context->num_vertex_streams = count;
++                {
++                    const SVGA3dVertexStream *s0 G_GNUC_UNUSED =
++                        count > 0 ? streams : NULL;
++                    const SVGA3dVertexStream *s1 G_GNUC_UNUSED =
++                        count > 1 ? streams + 1 : NULL;
++                    vmsvga_diag("VSTREAM cid=%u n=%u size=%u ok=1 s0=sid%u/"
++                                "off%u/st%u s1=sid%u/off%u/st%u",
++                                body->cid, count, size, s0 ? s0->sid : 0,
++                                s0 ? s0->offset : 0, s0 ? s0->stride : 0,
++                                s1 ? s1->sid : 0,
++                                s1 ? s1->offset : 0, s1 ? s1->stride : 0);
++                }
+             }
++        } else {
++            vmsvga_diag("VSTREAM cid=%u n=%u size=%u ok=0 need=%zu", body->cid,
++                        count, size,
++                        sizeof(*body) +
++                            (size_t)count * sizeof(SVGA3dVertexStream));
+         }
+     }
+ 
+@@ -5040,6 +5170,13 @@
+         body = payload;
+         (void)vmsvga3d_state_set_render_target(s, body->cid, body->type,
+                                              &body->target);
++        if (body->type >= SVGA3D_RT_COLOR0 && body->type <= SVGA3D_RT_COLOR3) {
++            vmsvga_diag("RT cid=%u idx=%u sid=%u face=%u mip=%u act=%u",
++                        body->cid, body->type, body->target.sid,
++                        body->target.face, body->target.mipmap,
++                        s->svga3d != NULL ? s->svga3d->active_screen_target_sid
++                                          : SVGA3D_INVALID_ID);
++        }
+     }
+ 
+     vmsvga3d_fifo_release_payload(s, payload);
+@@ -5900,6 +6037,7 @@
+     for (i = 0; i < MIN(context->num_vertex_decls,
+                        SVGA3D_MAX_VERTEX_ARRAYS); i++) {
+         SVGA3dVertexElement *element = &context->vertex_decls[i];
++        uint32_t stream_index;
+ 
+         memset(&decls[i], 0, sizeof(decls[i]));
+         decls[i].identity.type = element->type;
+@@ -5907,10 +6045,23 @@
+         decls[i].identity.usage = element->usage;
+         decls[i].identity.usageIndex = element->usageIndex;
+ 
+-        if (element->stream < MIN(context->num_vertex_streams,
+-                                      SVGA3D_MAX_VERTEX_ARRAYS)) {
+-            SVGA3dVertexStream *stream =
+-                &context->vertex_streams[element->stream];
++        /*
++         * Modern guests set the high bit of 'stream' to say "use the stream
++         * index I wrote here".  Taking that byte at face value turns every
++         * declaration of a bit-setting guest into stream 128+, which resolves
++         * to SVGA3D_INVALID_ID and makes the protocol check reject every
++         * single draw.  Mask the flag off.  Guests that do not set the bit
++         * keep the historical interpretation of the field.
++         */
++        if (element->stream & SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM) {
++            stream_index = element->stream & ~SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM;
++        } else {
++            stream_index = element->stream;
++        }
++
++        if (stream_index < MIN(context->num_vertex_streams,
++                               SVGA3D_MAX_VERTEX_ARRAYS)) {
++            SVGA3dVertexStream *stream = &context->vertex_streams[stream_index];
+ 
+             decls[i].array.surfaceId = stream->sid;
+             decls[i].array.offset = stream->offset + element->streamOffset;
+@@ -5920,7 +6071,49 @@
+         }
+     }
+ 
+-    return context->num_vertex_decls;
++    return MIN(context->num_vertex_decls, SVGA3D_MAX_VERTEX_ARRAYS);
++}
++
++/*
++ * Vertex divisors arrive in one of two shapes.
++ *
++ * DRAWPRIMITIVES documents one divisor per vertex declaration, and Mesa-style
++ * guests send them that way.  The Windows WDDM driver instead sends what
++ * D3D9 actually models: one divisor per *stream* (D3D9's SetStreamSourceFreq
++ * is per stream), so a DWM draw with four declarations on a single stream
++ * carries exactly one divisor.  Feeding that to the per-declaration
++ * validators makes every draw fail with a count mismatch, so expand the
++ * per-stream form into the per-declaration form once, here.
++ */
++static uint32_t vmsvga3d_draw_divisors_for(
++    VMSVGA3DContext *context, uint32_t num_decls,
++    SVGA3dVertexDivisor *scratch, uint32_t capacity,
++    const SVGA3dVertexDivisor **out)
++{
++    uint32_t i;
++
++    *out = context->vertex_divisors;
++
++    if (context->num_vertex_divisors == 0 || num_decls == 0 ||
++        context->num_vertex_divisors == num_decls || num_decls > capacity) {
++        return context->num_vertex_divisors;
++    }
++
++    for (i = 0; i < num_decls; i++) {
++        uint32_t stream = context->vertex_decls[i].stream;
++
++        if (stream & SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM) {
++            stream &= ~SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM;
++        }
++        if (stream < context->num_vertex_divisors) {
++            scratch[i] = context->vertex_divisors[stream];
++        } else {
++            scratch[i].value = 0;
++        }
++    }
++
++    *out = scratch;
++    return num_decls;
+ }
+ 
+ static bool vmsvga3d_handle_draw(struct vmsvga_state_s *s,
+@@ -5929,11 +6122,14 @@
+ {
+     SVGA3dCmdDraw *body;
+     SVGA3dVertexDecl decls[SVGA3D_MAX_VERTEX_ARRAYS];
++    SVGA3dVertexDivisor divscratch[SVGA3D_MAX_VERTEX_ARRAYS];
+     SVGA3dPrimitiveRange range;
+     VMSVGA3DContext *context;
++    const SVGA3dVertexDivisor *divs;
+     void *payload;
+     uint32_t size;
+     uint32_t numDecls;
++    uint32_t numDivs;
+ 
+     (void)cmd;
+     if (!vmsvga3d_fifo_read_payload(s, len, fifo_start, &payload, &size)) {
+@@ -5946,6 +6142,8 @@
+ 
+         if (context != NULL) {
+             numDecls = vmsvga3d_build_vertex_decls(context, decls);
++            numDivs = vmsvga3d_draw_divisors_for(
++                context, numDecls, divscratch, G_N_ELEMENTS(divscratch), &divs);
+ 
+             memset(&range, 0, sizeof(range));
+             range.primType = body->primitiveType;
+@@ -5955,21 +6153,41 @@
+ 
+             if (vmsvga3d_state_draw_primitives(
+                     s, body->cid, numDecls, decls, 1, &range,
+-                    context->num_vertex_divisors, context->vertex_divisors)) {
++                    numDivs, divs)) {
++                VMSVGA3DD3D9AccelResult result;
++
+                 vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);
+-                if (vmsvga3d_d3d9_runtime_draw_primitives(
++                result = vmsvga3d_d3d9_runtime_draw_primitives(
+                         s, body->cid, numDecls, decls, 1, &range,
+-                        context->num_vertex_divisors,
+-                        context->vertex_divisors) ==
+-                    VMSVGA3D_D3D9_ACCEL_COMPLETE) {
++                        numDivs, divs);
++                vmsvga_diag("DRAWV3 cid=%u prim=%u count=%u rt0=%u act=%u "
++                            "decls=%u div=%u/%u dv0=0x%08x rdy=%d result=%d",
++                            body->cid, body->primitiveType,
++                            body->primitiveCount,
++                            context->render_targets[SVGA3D_RT_COLOR0].sid,
++                            s->svga3d != NULL
++                                ? s->svga3d->active_screen_target_sid
++                                : SVGA3D_INVALID_ID,
++                            numDecls, context->num_vertex_divisors, numDivs,
++                            numDivs != 0 ? divs[0].value : 0,
++                            vmsvga3d_dxvk_ready(s->dxvk) ? 1 : 0,
++                            (int)result);
++                if (result == VMSVGA3D_D3D9_ACCEL_COMPLETE) {
+                     vmsvga3d_screen_target_note_d3d9_draw_live(s, body->cid);
+                     if (VMVGA_TRACE_LOCAL_ENABLED(VMVGA_TRACE_3D)) {
+                         vmsvga3d_trace_vgpu9_render_target_write(
+                             s, body->cid, VMSVGA3D_TRACE_VGPU9_WRITE_DRAW);
+                     }
+                 }
++            } else {
++                vmsvga_diag("DRAWV3 DROP cid=%u reason=state", body->cid);
+             }
++        } else {
++            vmsvga_diag("DRAWV3 DROP cid=%u reason=no-context", body->cid);
+         }
++    } else {
++        vmsvga_diag("DRAWV3 DROP cid=? reason=size size=%u need=%zu", size,
++                    sizeof(*body));
+     }
+ 
+     vmsvga3d_fifo_release_payload(s, payload);
+@@ -5982,11 +6200,14 @@
+ {
+     SVGA3dCmdDrawIndexed *body;
+     SVGA3dVertexDecl decls[SVGA3D_MAX_VERTEX_ARRAYS];
++    SVGA3dVertexDivisor divscratch[SVGA3D_MAX_VERTEX_ARRAYS];
+     SVGA3dPrimitiveRange range;
+     VMSVGA3DContext *context;
++    const SVGA3dVertexDivisor *divs;
+     void *payload;
+     uint32_t size;
+     uint32_t numDecls;
++    uint32_t numDivs;
+ 
+     (void)cmd;
+     if (!vmsvga3d_fifo_read_payload(s, len, fifo_start, &payload, &size)) {
+@@ -5999,6 +6220,8 @@
+ 
+         if (context != NULL) {
+             numDecls = vmsvga3d_build_vertex_decls(context, decls);
++            numDivs = vmsvga3d_draw_divisors_for(
++                context, numDecls, divscratch, G_N_ELEMENTS(divscratch), &divs);
+ 
+             memset(&range, 0, sizeof(range));
+             range.primType = body->primitiveType;
+@@ -6011,19 +6234,32 @@
+ 
+             if (vmsvga3d_state_draw_primitives(
+                     s, body->cid, numDecls, decls, 1, &range,
+-                    context->num_vertex_divisors, context->vertex_divisors)) {
++                    numDivs, divs)) {
++                VMSVGA3DD3D9AccelResult result;
++
+                 vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);
+-                if (vmsvga3d_d3d9_runtime_draw_primitives(
++                result = vmsvga3d_d3d9_runtime_draw_primitives(
+                         s, body->cid, numDecls, decls, 1, &range,
+-                        context->num_vertex_divisors,
+-                        context->vertex_divisors) ==
+-                    VMSVGA3D_D3D9_ACCEL_COMPLETE) {
++                        numDivs, divs);
++                vmsvga_diag("DRAWIDX cid=%u prim=%u count=%u rt0=%u act=%u "
++                            "decls=%u div=%u/%u result=%d",
++                            body->cid, body->primitiveType,
++                            body->primitiveCount,
++                            context->render_targets[SVGA3D_RT_COLOR0].sid,
++                            s->svga3d != NULL
++                                ? s->svga3d->active_screen_target_sid
++                                : SVGA3D_INVALID_ID,
++                            numDecls, context->num_vertex_divisors, numDivs,
++                            (int)result);
++                if (result == VMSVGA3D_D3D9_ACCEL_COMPLETE) {
+                     vmsvga3d_screen_target_note_d3d9_draw_live(s, body->cid);
+                     if (VMVGA_TRACE_LOCAL_ENABLED(VMVGA_TRACE_3D)) {
+                         vmsvga3d_trace_vgpu9_render_target_write(
+                             s, body->cid, VMSVGA3D_TRACE_VGPU9_WRITE_DRAW);
+                     }
+                 }
++            } else {
++                vmsvga_diag("DRAWIDX DROP cid=%u reason=state", body->cid);
+             }
+         }
+     }
+@@ -6052,6 +6288,8 @@
+     }
+ 
+     if (size < sizeof(*body)) {
++        vmsvga_diag("DRAW DROP reason=short-payload size=%u need=%zu",
++                    size, sizeof(*body));
+         vmsvga3d_fifo_release_payload(s, payload);
+         return true;
+     }
+@@ -6059,6 +6297,8 @@
+     body = payload;
+     if (body->numVertexDecls > SVGA3D_MAX_VERTEX_ARRAYS ||
+         body->numRanges > SVGA3D_MAX_DRAW_PRIMITIVE_RANGES) {
++        vmsvga_diag("DRAW DROP reason=too-many decls=%u ranges=%u",
++                    body->numVertexDecls, body->numRanges);
+         vmsvga3d_fifo_release_payload(s, payload);
+         return true;
+     }
+@@ -6074,6 +6314,9 @@
+         (size != (uint32_t)base_size &&
+          (base_size + divisor_size > UINT32_MAX ||
+           size != (uint32_t)(base_size + divisor_size)))) {
++        vmsvga_diag("DRAW DROP reason=size-mismatch size=%u base=%" PRIu64
++                    " with-div=%" PRIu64, size, base_size,
++                    base_size + divisor_size);
+         vmsvga3d_fifo_release_payload(s, payload);
+         return true;
+     }
+@@ -6089,17 +6332,26 @@
+     if (vmsvga3d_state_draw_primitives(
+             s, body->cid, body->numVertexDecls, decls, body->numRanges, ranges,
+             divisor_count, divisors)) {
++        VMSVGA3DD3D9AccelResult result;
++
+         vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);
+-        if (vmsvga3d_d3d9_runtime_draw_primitives(
+-                s, body->cid, body->numVertexDecls, decls, body->numRanges,
+-                ranges, divisor_count, divisors) ==
+-            VMSVGA3D_D3D9_ACCEL_COMPLETE) {
++        result = vmsvga3d_d3d9_runtime_draw_primitives(
++            s, body->cid, body->numVertexDecls, decls, body->numRanges,
++            ranges, divisor_count, divisors);
++        vmsvga_diag("DRAW cid=%u decls=%u ranges=%u prim=%u result=%d",
++                    body->cid, body->numVertexDecls, body->numRanges,
++                    body->numRanges != 0 ? (uint32_t)ranges[0].primType : 0u,
++                    (int)result);
++        if (result == VMSVGA3D_D3D9_ACCEL_COMPLETE) {
+             vmsvga3d_screen_target_note_d3d9_draw_live(s, body->cid);
+             if (VMVGA_TRACE_LOCAL_ENABLED(VMVGA_TRACE_3D)) {
+                 vmsvga3d_trace_vgpu9_render_target_write(
+                     s, body->cid, VMSVGA3D_TRACE_VGPU9_WRITE_DRAW);
+             }
+         }
++    } else {
++        vmsvga_diag("DRAW DROP reason=state-invalid cid=%u decls=%u ranges=%u",
++                    body->cid, body->numVertexDecls, body->numRanges);
+     }
+ 
+     vmsvga3d_fifo_release_payload(s, payload);
+@@ -7668,6 +7920,18 @@
+             SVGA3D_INVALID_ID, full_copy);
+     }
+ 
++    vmsvga_diag("COPY src=%u dst=%u boxes=%u ok=%d accel=%d d11=%d "
++                "box0=%u,%u/%ux%u act=%u",
++                valid ? body->src.sid : SVGA3D_INVALID_ID,
++                valid ? body->dest.sid : SVGA3D_INVALID_ID, box_count,
++                valid ? 1 : 0, (int)accel, d3d11_copy ? 1 : 0,
++                box_count != 0 ? boxes[0].x : 0u,
++                box_count != 0 ? boxes[0].y : 0u,
++                box_count != 0 ? boxes[0].w : 0u,
++                box_count != 0 ? boxes[0].h : 0u,
++                state != NULL ? state->active_screen_target_sid
++                              : SVGA3D_INVALID_ID);
++
+     g_free(scratch);
+     vmsvga3d_fifo_release_payload(s, payload);
+ 
+@@ -8602,10 +8866,21 @@
+      * writes to framebuffer memory. */
+     if (!vmsvga3d_dxvk_d3d9_legacy_present_readback(
+             s->dxvk, state->legacy_present_pixels, (uint32_t)pitch,
+-            state->legacy_present_height) ||
+-        !vmsvga3d_legacy_present_host_scanout_ensure(s)) {
++            state->legacy_present_height)) {
++        vmsvga_diag("LEGACY-PRESENT sid=%u FAIL readback %ux%u",
++                    state->legacy_present_sid, state->legacy_present_width,
++                    state->legacy_present_height);
+         return false;
+     }
++    if (!vmsvga3d_legacy_present_host_scanout_ensure(s)) {
++        vmsvga_diag("LEGACY-PRESENT sid=%u FAIL scanout-bind",
++                    state->legacy_present_sid);
++        return false;
++    }
++    vmsvga_diag("LEGACY-PRESENT sid=%u RB ok %ux%u rects=%u",
++                state->legacy_present_sid, state->legacy_present_width,
++                state->legacy_present_height,
++                state->legacy_present_rect_count);
+ 
+     snapshot_image.size.width = state->legacy_present_width;
+     snapshot_image.size.height = state->legacy_present_height;
+@@ -8619,11 +8894,31 @@
+     snapshot_surface.mips = &snapshot_image;
+ 
+     for (i = 0; i < state->legacy_present_rect_count; i++) {
++        VMSVGA3DRectProbe probe;
++
++        (void)vmsvga3d_surface_rect_probe(&snapshot_image,
++                                          &state->legacy_present_rects[i],
++                                          desc->bytes_per_block, &probe);
++        vmsvga_diag("LEGACY-PRESENT sid=%u PUB rect=%u,%u/%ux%u nonzero=%"
++                    PRIu64 "/%" PRIu64 " first=0x%08x",
++                    state->legacy_present_sid,
++                    state->legacy_present_rects[i].x,
++                    state->legacy_present_rects[i].y,
++                    state->legacy_present_rects[i].w,
++                    state->legacy_present_rects[i].h,
++                    probe.nonzero, probe.sampled, probe.first);
++
+         if (!vmsvga3d_present_rect_to_buffer_internal(
+                 s, &snapshot_surface, &snapshot_image, desc,
+                 &state->legacy_present_rects[i], s->screen_base,
+                 s->screen_base_size, s->active_width, s->active_height, 32,
+                 s->screen_stride, 0, false, false, false)) {
++            vmsvga_diag("LEGACY-PRESENT sid=%u FAIL clip/range rect=%u,%u/%ux%u",
++                        state->legacy_present_sid,
++                        state->legacy_present_rects[i].x,
++                        state->legacy_present_rects[i].y,
++                        state->legacy_present_rects[i].w,
++                        state->legacy_present_rects[i].h);
+             return false;
+         }
+     }
+@@ -14363,6 +14658,20 @@
+     return false;
+ }
+ 
++/*
++ * Sample a box of the CPU shadow before publishing it.
++ *
++ * A ScreenTarget can reach UPDATE_GB_SCREENTARGET while the renderer never
++ * wrote anything back: the guest keeps presenting, readback quietly yields
++ * zeroes, and copying those zeroes into scanout erases whatever the 2D path
++ * had painted (boot splash, login screen, a GDI desktop).  The user sees the
++ * display die even though every command "succeeded".
++ *
++ * An empty source publishes nothing; the frontend keeps the frame it already
++ * has.  If the guest really wants a black screen it will paint black pixels,
++ * which are indistinguishable here, so this only guards the never-touched
++ * case and is deliberately sparse (32x32 probes) to stay cheap on a phone.
++ */
+ static bool vmsvga3d_screen_target_present_live(
+     struct vmsvga_state_s *s, uint32_t sid, uint32_t subresource,
+     const SVGA3dRect *rect, bool readback, bool copy_to_screen,
+@@ -14380,18 +14689,26 @@
+ 
+     if (sid == SVGA3D_INVALID_ID ||
+         (!allow_inactive && sid != s->svga3d->active_screen_target_sid)) {
++        vmsvga_diag("PRESENT sid=%u SKIP not-active active=%u allow=%d",
++                    sid, s->svga3d->active_screen_target_sid, allow_inactive);
+         return true;
+     }
+ 
+     if (sid >= SVGA3D_MAX_SURFACE_IDS || subresource != 0) {
++        vmsvga_diag("PRESENT sid=%u FAIL bad-sid-or-sub res=%u", sid,
++                    subresource);
+         return false;
+     }
+ 
+     surface = s->svga3d->surfaces[sid];
+     if (surface == NULL) {
++        vmsvga_diag("PRESENT sid=%u FAIL no-surface", sid);
+         return false;
+     }
+     if (!surface->screen_target_content_valid) {
++        /* Nothing has ever been written into this target.  Presenting it would
++         * publish stale/zeroed storage over whatever the 2D path painted. */
++        vmsvga_diag("PRESENT sid=%u SKIP content-never-valid", sid);
+         return true;
+     }
+     if (surface->mips == NULL || surface->mip_count == 0 ||
+@@ -14401,6 +14718,10 @@
+          (SVGA3D_SURFACE_1D | SVGA3D_SURFACE_VOLUME)) != 0 ||
+         surface->mips[subresource].size.depth != 1 ||
+         !vmsvga3d_present_format(surface, &desc)) {
++        vmsvga_diag("PRESENT sid=%u FAIL unusable fmt=%u flags=0x%lx mips=%u",
++                    sid, surface->format,
++                    (unsigned long)surface->surface_flags,
++                    surface->mip_count);
+         return false;
+     }
+ 
+@@ -14440,11 +14761,20 @@
+             .h = copy.h,
+         };
+ 
+-        if (!vmsvga3d_d3d10_readback_image_rect_live(
++        bool rb_rect =
++            vmsvga3d_d3d10_readback_image_rect_live(
+                 s, surface, subresource, &readback_rect,
+-                desc->bytes_per_block) &&
+-            !vmsvga3d_d3d10_readback_image_live(
+-                s, surface, subresource)) {
++                desc->bytes_per_block);
++        bool rb_full = false;
++
++        if (!rb_rect) {
++            rb_full = vmsvga3d_d3d10_readback_image_live(
++                s, surface, subresource);
++        }
++        vmsvga_diag("PRESENT sid=%u RB rect=%u,%u/%ux%u boxed=%d full=%d",
++                    sid, readback_rect.x, readback_rect.y,
++                    readback_rect.w, readback_rect.h, rb_rect, rb_full);
++        if (!rb_rect && !rb_full) {
+             return false;
+         }
+     }
+@@ -14466,10 +14796,72 @@
+     }
+ 
+     if (copy_to_screen) {
++        VMSVGA3DRectProbe probe;
++        bool blank = vmsvga3d_surface_rect_probe(
++            image, &copy, desc->bytes_per_block, &probe);
++
++        vmsvga_diag("PRESENT sid=%u PUB rect=%u,%u/%ux%u nonzero=%" PRIu64
++                    "/%" PRIu64 " first=0x%08x blank=%d",
++                    sid, copy.x, copy.y, copy.w, copy.h,
++                    probe.nonzero, probe.sampled, probe.first, blank);
++
++        /* Never let an untouched (all-zero) shadow overwrite a frame the 2D
++         * path already put on screen. */
++        if (blank && !readback) {
++            /*
++             * A guest-backed ScreenTarget keeps its pixels in the MOB, so an
++             * all-zero CPU shadow does not prove the frame is empty: it only
++             * proves that nothing has synchronised the guest's pixels into it
++             * yet.  Refresh the presented rectangle from the MOB once before
++             * giving up, otherwise a 3D guest that presents through
++             * UPDATE_GB_SCREENTARGET freezes on the previous frame forever.
++             *
++             * Only do this when no renderer owns the surface.  A resident
++             * surface whose shadow happens to be stale must be read back from
++             * the renderer instead, not from an equally stale MOB.
++             */
++            VMSVGA3DD3D9TransferSurface d3d9_info = {0};
++            bool renderer_resident =
++                (vmsvga3d_d3d9_runtime_surface_info(s, surface, &d3d9_info) &&
++                 d3d9_info.resident) ||
++                (surface->dxvk_surface != NULL &&
++                 vmsvga3d_dxvk_d3d11_surface_resident(surface->dxvk_surface));
++
++            if (!renderer_resident) {
++                SVGA3dSurfaceImageId image_id = {0};
++                SVGA3dBox box = {0};
++
++                image_id.sid = sid;
++                box.x = copy.x;
++                box.y = copy.y;
++                box.w = copy.w;
++                box.h = copy.h;
++                box.d = 1;
++                if (vmsvga_gb_update_image_live(s, &image_id, &box)) {
++                    blank = vmsvga3d_surface_rect_probe(
++                        image, &copy, desc->bytes_per_block, &probe);
++                    vmsvga_diag("PRESENT sid=%u REMOB nonzero=%" PRIu64
++                                "/%" PRIu64 " first=0x%08x blank=%d",
++                                sid, probe.nonzero, probe.sampled, probe.first,
++                                blank);
++                } else {
++                    vmsvga_diag("PRESENT sid=%u REMOB-FAIL", sid);
++                }
++            } else {
++                vmsvga_diag("PRESENT sid=%u REMOB-SKIP renderer-resident",
++                            sid);
++            }
++        }
++        if (blank) {
++            vmsvga_diag("PRESENT sid=%u PUB-SKIP all-zero", sid);
++            return true;
++        }
+         if (!vmsvga3d_present_screen_rect(
+                 s, surface, image, desc, &copy, true)) {
++            vmsvga_diag("PRESENT sid=%u PUB-FAIL screen-rect", sid);
+             return false;
+         }
++        vmsvga_diag("PRESENT sid=%u PUB-OK", sid);
+     } else {
+         /* The renderer/readback path has already populated screen_storage.
+          * Damage-only publication is valid only if the frontend aliases that
+@@ -15340,12 +15732,23 @@
+     state = s->svga3d;
+     if (sid != state->active_screen_target_sid || subresource != 0 ||
+         rect->w == 0 || rect->h == 0) {
++        if (presentation) {
++            vmsvga_diag("DIRTY sid=%u SKIP not-active=%u res=%u rect=%u,%u/"
++                        "%ux%u", sid, state->active_screen_target_sid,
++                        subresource, rect->x, rect->y, rect->w, rect->h);
++        }
+         return true;
+     }
+ 
+     dirty = *rect;
+     surface = sid < SVGA3D_MAX_SURFACE_IDS ? state->surfaces[sid] : NULL;
+     if (surface == NULL || !surface->screen_target_content_valid) {
++        if (presentation) {
++            vmsvga_diag("DIRTY sid=%u SKIP surface=%p content-valid=%d",
++                        sid, (void *)surface,
++                        surface != NULL ? surface->screen_target_content_valid
++                                        : 0);
++        }
+         return true;
+     }
+     if (surface != NULL) {
+@@ -15368,6 +15771,8 @@
+          * mutation separate from presentation for the lifetime of the target.
+          */
+         if (!presentation) {
++            vmsvga_diag("DIRTY sid=%u write-only rect=%u,%u/%ux%u",
++                        sid, rect->x, rect->y, rect->w, rect->h);
+             return true;
+         }
+ 
+@@ -15474,6 +15879,9 @@
+     }
+ 
+     state->screen_target_dirty_rects[state->screen_target_dirty_count++] = dirty;
++    vmsvga_diag("DIRTY sid=%u QUEUED rect=%u,%u/%ux%u count=%u",
++                sid, dirty.x, dirty.y, dirty.w, dirty.h,
++                state->screen_target_dirty_count);
+     return true;
+ }
+ 
+@@ -16291,6 +16699,13 @@
+     }
+ }
+ 
++/*
++ * Paint a small diagnostic swatch directly into the scanout storage, bypassing
++ * the renderer entirely.  Used only on paths that must be visible without a
++ * log capture: the guest cannot tell that presentation failed, so the only
++ * cheap signal left is what the frontend actually shows.
++ */
++
+ static bool vmsvga3d_screen_target_flush_live_mode(
+     struct vmsvga_state_s *s, bool allow_async, bool preserve_async_failure,
+     bool defer_active_publish)
+@@ -16323,6 +16738,12 @@
+ 
+     state = s->svga3d;
+ 
++    vmsvga_diag("FLUSH in rects=%u dirty-sid=%u active-sid=%u async=%d defer=%d",
++                state->screen_target_dirty_count,
++                state->screen_target_dirty_sid,
++                state->active_screen_target_sid, allow_async,
++                defer_active_publish);
++
+     /* While the old frontend is held, only the exact full-handoff submission
+      * (or a newer cumulative submission from the same backend) may publish.
+      * This keeps pre-transition slots from exposing stale or partial content. */
+@@ -16380,6 +16801,8 @@
+                 VMSVGA3DDxvkScreenReadbackPollResult poll;
+ 
+                 if (d3d9_resident && d3d11_resident) {
++                    vmsvga_diag("FLUSH-ASYNC sid=%u DROP both-resident",
++                                state->active_screen_target_sid);
+                     return false;
+                 }
+                 poll = vmsvga3d_screen_target_async_poll_present_live(
+@@ -16436,9 +16859,15 @@
+ 
+             /* ScreenTarget binding is backend-neutral.  Synchronize from the
+              * renderer that actually owns the surface instead of assuming a
+-             * vGPU10 ScreenTarget must be D3D11-resident. */
++             * vGPU10 ScreenTarget must be D3D11-resident.
++             *
++             * Both residency flags set is a contradictory state, not a reason
++             * to stop publishing: a stale flag on either side would otherwise
++             * black the screen forever with no guest-visible error.  Legacy
++             * SVGA3D (and therefore every WDDM 1.x guest) is D3D9-backed, so
++             * that backend is authoritative when they disagree. */
+             if (d3d9_resident && d3d11_resident) {
+-                return false;
++                d3d11_resident = false;
+             }
+ 
+             if (s->screen_direct_active &&
+@@ -16515,6 +16944,12 @@
+                     direct_candidate = direct_format && rects_in_bounds;
+                     async_candidate = async_format && rects_in_bounds;
+                 }
++                vmsvga_diag("FLUSH sid=%u d9=%d d11=%d direct_fmt=%d "
++                            "async_fmt=%d direct_cand=%d async_cand=%d "
++                            "full=%d xs=%d",
++                            sid, d3d9_resident, d3d11_resident, direct_format,
++                            async_format, direct_candidate, async_candidate,
++                            full_refresh, surface->dxvk_surface != NULL);
+             }
+ 
+             if (allow_async && async_candidate &&
+@@ -16546,6 +16981,8 @@
+                             rect_count, desc->bytes_per_block,
+                             &submit_sequence);
+ 
++                    vmsvga_diag("FLUSH sid=%u ASYNC submit=%d seq=%" PRIu64,
++                                sid, (int)submit, submit_sequence);
+                     if (submit == VMSVGA3D_DXVK_SCREEN_READBACK_SUBMITTED) {
+                         if (s->screen_frontend_deferred) {
+                             if (full_refresh && handoff_coverage_full &&
+@@ -16601,15 +17038,17 @@
+ 
+ 
+             if (d3d9_resident) {
++                /* Always read back into the CPU shadow, never straight into
++                 * scanout: publishing has to inspect the result before it
++                 * replaces what the user is looking at.  A renderer that
++                 * produced an empty frame must not be allowed to erase a
++                 * frame the 2D path painted. */
+                 batch_readback =
+                     vmsvga3d_d3d9_runtime_readback_surface_rects(
+                         s, surface, &surface->mips[0], 0, rects, rect_count,
+-                        desc->bytes_per_block,
+-                        direct_candidate ? screen_base : NULL,
+-                        direct_candidate ? screen_stride : 0,
+-                        direct_candidate ? (uint32_t)screen_size : 0) ==
++                        desc->bytes_per_block, NULL, 0, 0) ==
+                     VMSVGA3D_D3D9_ACCEL_COMPLETE;
+-                direct_screen_readback = batch_readback && direct_candidate;
++                direct_screen_readback = false;
+ 
+                 /* Keep the proven full-surface path as a correctness fallback
+                  * if a host D3D9 implementation rejects the scratch-copy
+@@ -16623,9 +17062,25 @@
+                     batch_readback = true;
+                     direct_screen_readback = false;
+                 }
+-            } else if (!d3d11_resident) {
+-                /* No accelerated backend owns newer contents; the canonical
+-                 * CPU shadow is already authoritative. */
++            } else if (surface->dxvk_surface != NULL) {
++                /*
++                 * A renderer surface exists but neither backend claims
++                 * residency.  Assuming the CPU shadow is authoritative here
++                 * publishes a buffer the renderer never wrote, which succeeds
++                 * perfectly and puts an all-black frame on screen.  The shadow
++                 * is only authoritative for surfaces no renderer ever owned.
++                 */
++                batch_readback = vmsvga3d_d3d10_readback_image_rects_live(
++                    s, surface, 0, rects, rect_count, desc->bytes_per_block,
++                    NULL, 0, 0);
++                direct_screen_readback = false;
++                if (!batch_readback) {
++                    batch_readback = true;
++                    cpu_direct_surface = surface;
++                }
++            } else {
++                /* No renderer ever touched this surface; the CPU shadow
++                 * carries every write the guest made. */
+                 batch_readback = true;
+                 cpu_direct_surface = surface;
+             }
+@@ -17444,6 +17899,9 @@
+     SVGAOTableScreenTargetEntry target;
+     SVGAOTableSurfaceEntry surface_entry;
+     uint32_t sid;
++    bool ok;
++
++    vmsvga_probe.st_update++;
+ 
+     if (s == NULL || rect == NULL || s->svga3d == NULL ||
+         !vmsvga3d_gb_screen_target_entry_read(s, stid, &target) ||
+@@ -17454,6 +17912,7 @@
+ 
+     sid = le32_to_cpu(target.image.sid);
+     if (sid == SVGA3D_INVALID_ID) {
++        vmsvga_probe.st_update_sid++;
+         return true;
+     }
+ 
+@@ -17468,11 +17927,18 @@
+      * preceding BIND changed the OTable but failed backend validation, these can
+      * deliberately be different SIDs. */
+     if (le32_to_cpu(surface_entry.mobid) == SVGA3D_INVALID_ID) {
++        vmsvga_probe.st_update_nomob++;
+         return true;
+     }
+ 
+-    return vmsvga3d_screen_target_mark_dirty_live(
++    ok = vmsvga3d_screen_target_mark_dirty_live(
+         s, s->svga3d->active_screen_target_sid, 0, rect, true);
++    if (ok) {
++        vmsvga_probe.st_update_ok++;
++    } else {
++        vmsvga_probe.st_update_fail++;
++    }
++    return ok;
+ }
+ 
+ static bool vmsvga2d_gb_screen_target_update_live(
+@@ -17775,6 +18241,7 @@
+         break;
+ 
+     case SVGA_3D_CMD_BIND_GB_SCREENTARGET:
++        vmsvga_probe.st_bind++;
+         if (size >= sizeof(SVGA3dCmdBindGBScreenTarget)) {
+             const SVGA3dCmdBindGBScreenTarget *body = payload;
+             SVGAOTableScreenTargetEntry entry;
+@@ -17803,11 +18270,18 @@
+                 entry.image.mipmap = cpu_to_le32(body->image.mipmap);
+             }
+             old_active_sid = s->svga3d->active_screen_target_sid;
++            vmsvga_diag("BIND stid=%u sid=%u old=%u active=%u %ux%u",
++                        body->stid, body->image.sid, old_sid, old_active_sid,
++                        le32_to_cpu(entry.width), le32_to_cpu(entry.height));
+             if (!vmsvga3d_d3d10_screen_target_bind_live(
+                     s, body->image.sid, body->stid,
+                     body->image.sid != old_sid ? &entry : NULL)) {
++                vmsvga_probe.st_bind_fail++;
++                vmsvga_diag("BIND stid=%u sid=%u FAIL bind-live",
++                            body->stid, body->image.sid);
+                 break;
+             }
++            vmsvga_probe.st_bind_ok++;
+             if (body->image.sid != old_sid) {
+                 vmsvga3d_screen_target_write_tracking_reset_live(s, false);
+                 vmsvga3d_screen_handoff_coverage_reset_live(
+@@ -19234,6 +19708,37 @@
+     return "DISCARD";
+ }
+ 
++/*
++ * A guest driver that asks for a command this build does not implement is the
++ * most useful signal when a new Windows driver misbehaves: the packet is
++ * rewound and the FIFO stalls, so the guest simply stops drawing.  Report each
++ * command id once, without requiring the device debug property, so an ordinary
++ * test run stays diagnosable.
++ */
++static void vmsvga3d_report_unhandled(uint32_t cmd, uint32_t cid)
++{
++    static uint8_t reported[SVGA_3D_CMD_FUTURE_MAX - SVGA_3D_CMD_LEGACY_BASE + 1];
++    const VMSVGA3DCommandInfo *info;
++
++    if (cmd < SVGA_3D_CMD_LEGACY_BASE || cmd > SVGA_3D_CMD_FUTURE_MAX ||
++        reported[cmd - SVGA_3D_CMD_LEGACY_BASE]) {
++        return;
++    }
++
++    reported[cmd - SVGA_3D_CMD_LEGACY_BASE] = 1;
++    info = vmsvga3d_command_info(cmd);
++
++    if (cid != UINT32_MAX) {
++        fprintf(stderr,
++                "VMVGA: 3D command not implemented: name=%s id=%u cid=%u\n",
++                info != NULL ? info->name : "UNKNOWN", cmd, cid);
++    } else {
++        fprintf(stderr,
++                "VMVGA: 3D command not implemented: name=%s id=%u\n",
++                info != NULL ? info->name : "UNKNOWN", cmd);
++    }
++}
++
+ static bool vmsvga3d_fifo_dx_command(struct vmsvga_state_s *s,
+                                       uint32_t dx_context, uint32_t cmd,
+                                       int32_t *len, uint32_t fifo_start)
+@@ -19255,6 +19760,7 @@
+                 ? vmsvga3d_command_info(cmd)->name
+                 : "UNKNOWN",
+             cmd, dx_context, fifo_start);
++        vmsvga3d_report_unhandled(cmd, dx_context);
+         vmsvga3d_fifo_release_payload(s, payload);
+         vmsvga3d_fifo_rewind(s, len, fifo_start);
+         return true;
+@@ -19435,6 +19941,7 @@
+                     "VMVGA-3D-STALL path=%s name=%s id=%u fifo=0x%08x\n",
+                     vmsvga3d_trace_command_path(cmd), info->name, cmd, fifo_start);
+         }
++        vmsvga3d_report_unhandled(cmd, UINT32_MAX);
+         vmsvga3d_fifo_rewind(s, len, fifo_start);
+         VPRINT("%s command %u in SVGA command FIFO\n", info->name, cmd);
+         return true;
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_3d_state.c b/hw/display/vmware_vga_3d_state.c
+--- a/hw/display/vmware_vga_3d_state.c	2026-12-07 16:25:09.479942488 +0800
++++ b/hw/display/vmware_vga_3d_state.c	2026-12-04 12:12:57.456179885 +0800
+@@ -1322,28 +1322,87 @@
+ {
+     struct vmsvga3d_state_s *state = s->svga3d;
+     VMSVGA3DContext *context = vmsvga3d_context(s, cid);
++    const char *fail = NULL;
++    int32_t bad G_GNUC_UNUSED = -1;
++    char dump[256];
++    int off = 0;
+     uint32_t i;
+ 
+-    if (state == NULL || context == NULL || vertex_decl_count == 0 ||
+-        vertex_decl_count > SVGA3D_MAX_VERTEX_ARRAYS || range_count == 0 ||
+-        range_count > SVGA3D_MAX_DRAW_PRIMITIVE_RANGES || vertex_decls == NULL ||
+-        ranges == NULL || (divisor_count != 0 && divisors == NULL) ||
+-        (divisor_count != 0 && divisor_count != vertex_decl_count) ||
+-        !vmsvga3d_draw_decls_valid(vertex_decls, vertex_decl_count) ||
+-        !vmsvga3d_draw_vertex_surfaces_valid(state, vertex_decls,
+-                                             vertex_decl_count) ||
+-        !vmsvga3d_draw_ranges_valid(state, ranges, range_count)) {
+-        return false;
++    if (state == NULL) {
++        fail = "no-state";
++    } else if (context == NULL) {
++        fail = "no-context";
++    } else if (vertex_decl_count == 0 || vertex_decls == NULL ||
++               vertex_decl_count > SVGA3D_MAX_VERTEX_ARRAYS) {
++        fail = "decl-count";
++    } else if (range_count == 0 || ranges == NULL ||
++               range_count > SVGA3D_MAX_DRAW_PRIMITIVE_RANGES) {
++        fail = "range-count";
++    } else if (divisor_count != 0 &&
++               (divisors == NULL || divisor_count != vertex_decl_count)) {
++        fail = "divisor-count";
++    } else if (!vmsvga3d_draw_decls_valid(vertex_decls, vertex_decl_count)) {
++        fail = "decl-invalid";
++    } else if (!vmsvga3d_draw_vertex_surfaces_valid(state, vertex_decls,
++                                                    vertex_decl_count)) {
++        fail = "vsurf";
++    } else if (!vmsvga3d_draw_ranges_valid(state, ranges, range_count)) {
++        fail = "range-invalid";
+     }
+ 
+-    for (i = 0; i < divisor_count; i++) {
+-        if (divisors[i].indexedData && divisors[i].instanceData) {
+-            return false;
++    if (fail == NULL) {
++        for (i = 0; i < divisor_count; i++) {
++            if (divisors[i].indexedData && divisors[i].instanceData) {
++                fail = "divisor-flags";
++                bad = (int32_t)i;
++                break;
++            }
+         }
+     }
+ 
+-    /* Protocol validation completes here; the FIFO handler executes D3D9. */
+-    return true;
++    if (fail == NULL) {
++        state->draw_state_ok++;
++        /* Protocol validation completes here; the FIFO handler executes D3D9. */
++        return true;
++    }
++
++    if (state != NULL) {
++        state->draw_state_fail++;
++    }
++
++    if (vertex_decls != NULL) {
++        for (i = 0; i < vertex_decl_count && i < 4; i++) {
++            uint32_t sid = vertex_decls[i].array.surfaceId;
++            int n = snprintf(dump + off, sizeof(dump) - off,
++                             " d%u=%u/%u/%u/%u@s%u%s:o%u:st%u", i,
++                             vertex_decls[i].identity.type,
++                             vertex_decls[i].identity.method,
++                             vertex_decls[i].identity.usage,
++                             vertex_decls[i].identity.usageIndex, sid,
++                             (state != NULL && sid < SVGA3D_MAX_SURFACE_IDS &&
++                              state->surfaces[sid] != NULL) ? "+" : "-",
++                             vertex_decls[i].array.offset,
++                             vertex_decls[i].array.stride);
++            if (n < 0 || off + n >= (int)sizeof(dump)) {
++                break;
++            }
++            off += n;
++        }
++    } else {
++        off += snprintf(dump + off, sizeof(dump) - off, " decls=NULL");
++    }
++
++    vmsvga_diag("DRAWSTATE cid=%u fail=%s nd=%u nr=%u ndiv=%u nstr=%u bad=%d "
++                "r0=p%u/c%u/iw%u%s",
++                cid, fail, vertex_decl_count, range_count, divisor_count,
++                context != NULL ? context->num_vertex_streams : 0,
++                bad,
++                ranges != NULL && range_count > 0 ? ranges[0].primType : 0,
++                ranges != NULL && range_count > 0 ? ranges[0].primitiveCount : 0,
++                ranges != NULL && range_count > 0 ? ranges[0].indexWidth : 0,
++                dump);
++
++    return false;
+ }
+ 
+ static bool vmsvga3d_state_set_scissor(struct vmsvga_state_s *s,
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_cmd_names.h b/hw/display/vmware_vga_cmd_names.h
+--- a/hw/display/vmware_vga_cmd_names.h	1970-01-01 08:00:00.000000000 +0800
++++ b/hw/display/vmware_vga_cmd_names.h	2026-12-02 17:30:22.837684246 +0800
+@@ -0,0 +1,296 @@
++/* Generated from include/svga3d_cmd.h and include/svga_reg.h. */
++static const struct { uint32_t id; const char *name; } vmsvga_cmd_names[] = {
++    { 0, "SVGA_CMD_INVALID_CMD" },
++    { 1, "SVGA_CMD_UPDATE" },
++    { 3, "SVGA_CMD_RECT_COPY" },
++    { 14, "SVGA_CMD_RECT_ROP_COPY" },
++    { 19, "SVGA_CMD_DEFINE_CURSOR" },
++    { 22, "SVGA_CMD_DEFINE_ALPHA_CURSOR" },
++    { 25, "SVGA_CMD_UPDATE_VERBOSE" },
++    { 29, "SVGA_CMD_FRONT_ROP_FILL" },
++    { 30, "SVGA_CMD_FENCE" },
++    { 33, "SVGA_CMD_ESCAPE" },
++    { 34, "SVGA_CMD_DEFINE_SCREEN" },
++    { 35, "SVGA_CMD_DESTROY_SCREEN" },
++    { 36, "SVGA_CMD_DEFINE_GMRFB" },
++    { 37, "SVGA_CMD_BLIT_GMRFB_TO_SCREEN" },
++    { 38, "SVGA_CMD_BLIT_SCREEN_TO_GMRFB" },
++    { 39, "SVGA_CMD_ANNOTATION_FILL" },
++    { 40, "SVGA_CMD_ANNOTATION_COPY" },
++    { 41, "SVGA_CMD_DEFINE_GMR2" },
++    { 42, "SVGA_CMD_REMAP_GMR2" },
++    { 43, "SVGA_CMD_DEAD" },
++    { 44, "SVGA_CMD_DEAD_2" },
++    { 45, "SVGA_CMD_NOP" },
++    { 46, "SVGA_CMD_NOP_ERROR" },
++    { 1000, "SVGA_3D_CMD_LEGACY_BASE" },
++    { 1040, "SVGA_3D_CMD_BASE" },
++    { 1041, "SVGA_3D_CMD_SURFACE_DESTROY" },
++    { 1042, "SVGA_3D_CMD_SURFACE_COPY" },
++    { 1043, "SVGA_3D_CMD_SURFACE_STRETCHBLT" },
++    { 1044, "SVGA_3D_CMD_SURFACE_DMA" },
++    { 1045, "SVGA_3D_CMD_CONTEXT_DEFINE" },
++    { 1046, "SVGA_3D_CMD_CONTEXT_DESTROY" },
++    { 1047, "SVGA_3D_CMD_SETTRANSFORM" },
++    { 1048, "SVGA_3D_CMD_SETZRANGE" },
++    { 1049, "SVGA_3D_CMD_SETRENDERSTATE" },
++    { 1050, "SVGA_3D_CMD_SETRENDERTARGET" },
++    { 1051, "SVGA_3D_CMD_SETTEXTURESTATE" },
++    { 1052, "SVGA_3D_CMD_SETMATERIAL" },
++    { 1053, "SVGA_3D_CMD_SETLIGHTDATA" },
++    { 1054, "SVGA_3D_CMD_SETLIGHTENABLED" },
++    { 1055, "SVGA_3D_CMD_SETVIEWPORT" },
++    { 1056, "SVGA_3D_CMD_SETCLIPPLANE" },
++    { 1057, "SVGA_3D_CMD_CLEAR" },
++    { 1058, "SVGA_3D_CMD_PRESENT" },
++    { 1059, "SVGA_3D_CMD_SHADER_DEFINE" },
++    { 1060, "SVGA_3D_CMD_SHADER_DESTROY" },
++    { 1061, "SVGA_3D_CMD_SET_SHADER" },
++    { 1062, "SVGA_3D_CMD_SET_SHADER_CONST" },
++    { 1063, "SVGA_3D_CMD_DRAW_PRIMITIVES" },
++    { 1064, "SVGA_3D_CMD_SETSCISSORRECT" },
++    { 1065, "SVGA_3D_CMD_BEGIN_QUERY" },
++    { 1066, "SVGA_3D_CMD_END_QUERY" },
++    { 1067, "SVGA_3D_CMD_WAIT_FOR_QUERY" },
++    { 1068, "SVGA_3D_CMD_PRESENT_READBACK" },
++    { 1069, "SVGA_3D_CMD_BLIT_SURFACE_TO_SCREEN" },
++    { 1070, "SVGA_3D_CMD_SURFACE_DEFINE_V2" },
++    { 1071, "SVGA_3D_CMD_GENERATE_MIPMAPS" },
++    { 1072, "SVGA_3D_CMD_DEAD4" },
++    { 1073, "SVGA_3D_CMD_DEAD5" },
++    { 1074, "SVGA_3D_CMD_DEAD6" },
++    { 1075, "SVGA_3D_CMD_DEAD7" },
++    { 1076, "SVGA_3D_CMD_DEAD8" },
++    { 1077, "SVGA_3D_CMD_DEAD9" },
++    { 1078, "SVGA_3D_CMD_DEAD10" },
++    { 1079, "SVGA_3D_CMD_DEAD11" },
++    { 1080, "SVGA_3D_CMD_ACTIVATE_SURFACE" },
++    { 1081, "SVGA_3D_CMD_DEACTIVATE_SURFACE" },
++    { 1082, "SVGA_3D_CMD_SCREEN_DMA" },
++    { 1083, "SVGA_3D_CMD_DEAD1" },
++    { 1084, "SVGA_3D_CMD_DEAD2" },
++    { 1085, "SVGA_3D_CMD_DEAD12" },
++    { 1086, "SVGA_3D_CMD_DEAD13" },
++    { 1087, "SVGA_3D_CMD_DEAD14" },
++    { 1088, "SVGA_3D_CMD_DEAD15" },
++    { 1089, "SVGA_3D_CMD_DEAD16" },
++    { 1090, "SVGA_3D_CMD_DEAD17" },
++    { 1091, "SVGA_3D_CMD_SET_OTABLE_BASE" },
++    { 1092, "SVGA_3D_CMD_READBACK_OTABLE" },
++    { 1093, "SVGA_3D_CMD_DEFINE_GB_MOB" },
++    { 1094, "SVGA_3D_CMD_DESTROY_GB_MOB" },
++    { 1095, "SVGA_3D_CMD_DEAD3" },
++    { 1096, "SVGA_3D_CMD_UPDATE_GB_MOB_MAPPING" },
++    { 1097, "SVGA_3D_CMD_DEFINE_GB_SURFACE" },
++    { 1098, "SVGA_3D_CMD_DESTROY_GB_SURFACE" },
++    { 1099, "SVGA_3D_CMD_BIND_GB_SURFACE" },
++    { 1100, "SVGA_3D_CMD_COND_BIND_GB_SURFACE" },
++    { 1101, "SVGA_3D_CMD_UPDATE_GB_IMAGE" },
++    { 1102, "SVGA_3D_CMD_UPDATE_GB_SURFACE" },
++    { 1103, "SVGA_3D_CMD_READBACK_GB_IMAGE" },
++    { 1104, "SVGA_3D_CMD_READBACK_GB_SURFACE" },
++    { 1105, "SVGA_3D_CMD_INVALIDATE_GB_IMAGE" },
++    { 1106, "SVGA_3D_CMD_INVALIDATE_GB_SURFACE" },
++    { 1107, "SVGA_3D_CMD_DEFINE_GB_CONTEXT" },
++    { 1108, "SVGA_3D_CMD_DESTROY_GB_CONTEXT" },
++    { 1109, "SVGA_3D_CMD_BIND_GB_CONTEXT" },
++    { 1110, "SVGA_3D_CMD_READBACK_GB_CONTEXT" },
++    { 1111, "SVGA_3D_CMD_INVALIDATE_GB_CONTEXT" },
++    { 1112, "SVGA_3D_CMD_DEFINE_GB_SHADER" },
++    { 1113, "SVGA_3D_CMD_DESTROY_GB_SHADER" },
++    { 1114, "SVGA_3D_CMD_BIND_GB_SHADER" },
++    { 1115, "SVGA_3D_CMD_SET_OTABLE_BASE64" },
++    { 1116, "SVGA_3D_CMD_BEGIN_GB_QUERY" },
++    { 1117, "SVGA_3D_CMD_END_GB_QUERY" },
++    { 1118, "SVGA_3D_CMD_WAIT_FOR_GB_QUERY" },
++    { 1119, "SVGA_3D_CMD_NOP" },
++    { 1120, "SVGA_3D_CMD_ENABLE_GART" },
++    { 1121, "SVGA_3D_CMD_DISABLE_GART" },
++    { 1122, "SVGA_3D_CMD_MAP_MOB_INTO_GART" },
++    { 1123, "SVGA_3D_CMD_UNMAP_GART_RANGE" },
++    { 1124, "SVGA_3D_CMD_DEFINE_GB_SCREENTARGET" },
++    { 1125, "SVGA_3D_CMD_DESTROY_GB_SCREENTARGET" },
++    { 1126, "SVGA_3D_CMD_BIND_GB_SCREENTARGET" },
++    { 1127, "SVGA_3D_CMD_UPDATE_GB_SCREENTARGET" },
++    { 1128, "SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL" },
++    { 1129, "SVGA_3D_CMD_INVALIDATE_GB_IMAGE_PARTIAL" },
++    { 1130, "SVGA_3D_CMD_SET_GB_SHADERCONSTS_INLINE" },
++    { 1131, "SVGA_3D_CMD_GB_SCREEN_DMA" },
++    { 1132, "SVGA_3D_CMD_BIND_GB_SURFACE_WITH_PITCH" },
++    { 1133, "SVGA_3D_CMD_GB_MOB_FENCE" },
++    { 1134, "SVGA_3D_CMD_DEFINE_GB_SURFACE_V2" },
++    { 1135, "SVGA_3D_CMD_DEFINE_GB_MOB64" },
++    { 1136, "SVGA_3D_CMD_REDEFINE_GB_MOB64" },
++    { 1137, "SVGA_3D_CMD_NOP_ERROR" },
++    { 1138, "SVGA_3D_CMD_SET_VERTEX_STREAMS" },
++    { 1139, "SVGA_3D_CMD_SET_VERTEX_DECLS" },
++    { 1140, "SVGA_3D_CMD_SET_VERTEX_DIVISORS" },
++    { 1141, "SVGA_3D_CMD_DRAW" },
++    { 1142, "SVGA_3D_CMD_DRAW_INDEXED" },
++    { 1143, "SVGA_3D_CMD_DX_MIN" },
++    { 1144, "SVGA_3D_CMD_DX_DESTROY_CONTEXT" },
++    { 1145, "SVGA_3D_CMD_DX_BIND_CONTEXT" },
++    { 1146, "SVGA_3D_CMD_DX_READBACK_CONTEXT" },
++    { 1147, "SVGA_3D_CMD_DX_INVALIDATE_CONTEXT" },
++    { 1148, "SVGA_3D_CMD_DX_SET_SINGLE_CONSTANT_BUFFER" },
++    { 1149, "SVGA_3D_CMD_DX_SET_SHADER_RESOURCES" },
++    { 1150, "SVGA_3D_CMD_DX_SET_SHADER" },
++    { 1151, "SVGA_3D_CMD_DX_SET_SAMPLERS" },
++    { 1152, "SVGA_3D_CMD_DX_DRAW" },
++    { 1153, "SVGA_3D_CMD_DX_DRAW_INDEXED" },
++    { 1154, "SVGA_3D_CMD_DX_DRAW_INSTANCED" },
++    { 1155, "SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED" },
++    { 1156, "SVGA_3D_CMD_DX_DRAW_AUTO" },
++    { 1157, "SVGA_3D_CMD_DX_SET_INPUT_LAYOUT" },
++    { 1158, "SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS" },
++    { 1159, "SVGA_3D_CMD_DX_SET_INDEX_BUFFER" },
++    { 1160, "SVGA_3D_CMD_DX_SET_TOPOLOGY" },
++    { 1161, "SVGA_3D_CMD_DX_SET_RENDERTARGETS" },
++    { 1162, "SVGA_3D_CMD_DX_SET_BLEND_STATE" },
++    { 1163, "SVGA_3D_CMD_DX_SET_DEPTHSTENCIL_STATE" },
++    { 1164, "SVGA_3D_CMD_DX_SET_RASTERIZER_STATE" },
++    { 1165, "SVGA_3D_CMD_DX_DEFINE_QUERY" },
++    { 1166, "SVGA_3D_CMD_DX_DESTROY_QUERY" },
++    { 1167, "SVGA_3D_CMD_DX_BIND_QUERY" },
++    { 1168, "SVGA_3D_CMD_DX_SET_QUERY_OFFSET" },
++    { 1169, "SVGA_3D_CMD_DX_BEGIN_QUERY" },
++    { 1170, "SVGA_3D_CMD_DX_END_QUERY" },
++    { 1171, "SVGA_3D_CMD_DX_READBACK_QUERY" },
++    { 1172, "SVGA_3D_CMD_DX_SET_PREDICATION" },
++    { 1173, "SVGA_3D_CMD_DX_SET_SOTARGETS" },
++    { 1174, "SVGA_3D_CMD_DX_SET_VIEWPORTS" },
++    { 1175, "SVGA_3D_CMD_DX_SET_SCISSORRECTS" },
++    { 1176, "SVGA_3D_CMD_DX_CLEAR_RENDERTARGET_VIEW" },
++    { 1177, "SVGA_3D_CMD_DX_CLEAR_DEPTHSTENCIL_VIEW" },
++    { 1178, "SVGA_3D_CMD_DX_PRED_COPY_REGION" },
++    { 1179, "SVGA_3D_CMD_DX_PRED_COPY" },
++    { 1180, "SVGA_3D_CMD_DX_PRESENTBLT" },
++    { 1181, "SVGA_3D_CMD_DX_GENMIPS" },
++    { 1182, "SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE" },
++    { 1183, "SVGA_3D_CMD_DX_READBACK_SUBRESOURCE" },
++    { 1184, "SVGA_3D_CMD_DX_INVALIDATE_SUBRESOURCE" },
++    { 1185, "SVGA_3D_CMD_DX_DEFINE_SHADERRESOURCE_VIEW" },
++    { 1186, "SVGA_3D_CMD_DX_DESTROY_SHADERRESOURCE_VIEW" },
++    { 1187, "SVGA_3D_CMD_DX_DEFINE_RENDERTARGET_VIEW" },
++    { 1188, "SVGA_3D_CMD_DX_DESTROY_RENDERTARGET_VIEW" },
++    { 1189, "SVGA_3D_CMD_DX_DEFINE_DEPTHSTENCIL_VIEW" },
++    { 1190, "SVGA_3D_CMD_DX_DESTROY_DEPTHSTENCIL_VIEW" },
++    { 1191, "SVGA_3D_CMD_DX_DEFINE_ELEMENTLAYOUT" },
++    { 1192, "SVGA_3D_CMD_DX_DESTROY_ELEMENTLAYOUT" },
++    { 1193, "SVGA_3D_CMD_DX_DEFINE_BLEND_STATE" },
++    { 1194, "SVGA_3D_CMD_DX_DESTROY_BLEND_STATE" },
++    { 1195, "SVGA_3D_CMD_DX_DEFINE_DEPTHSTENCIL_STATE" },
++    { 1196, "SVGA_3D_CMD_DX_DESTROY_DEPTHSTENCIL_STATE" },
++    { 1197, "SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE" },
++    { 1198, "SVGA_3D_CMD_DX_DESTROY_RASTERIZER_STATE" },
++    { 1199, "SVGA_3D_CMD_DX_DEFINE_SAMPLER_STATE" },
++    { 1200, "SVGA_3D_CMD_DX_DESTROY_SAMPLER_STATE" },
++    { 1201, "SVGA_3D_CMD_DX_DEFINE_SHADER" },
++    { 1202, "SVGA_3D_CMD_DX_DESTROY_SHADER" },
++    { 1203, "SVGA_3D_CMD_DX_BIND_SHADER" },
++    { 1204, "SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT" },
++    { 1205, "SVGA_3D_CMD_DX_DESTROY_STREAMOUTPUT" },
++    { 1206, "SVGA_3D_CMD_DX_SET_STREAMOUTPUT" },
++    { 1207, "SVGA_3D_CMD_DX_SET_COTABLE" },
++    { 1208, "SVGA_3D_CMD_DX_READBACK_COTABLE" },
++    { 1209, "SVGA_3D_CMD_DX_BUFFER_COPY" },
++    { 1210, "SVGA_3D_CMD_DX_TRANSFER_FROM_BUFFER" },
++    { 1211, "SVGA_3D_CMD_DX_SURFACE_COPY_AND_READBACK" },
++    { 1212, "SVGA_3D_CMD_DX_MOVE_QUERY" },
++    { 1213, "SVGA_3D_CMD_DX_BIND_ALL_QUERY" },
++    { 1214, "SVGA_3D_CMD_DX_READBACK_ALL_QUERY" },
++    { 1215, "SVGA_3D_CMD_DX_PRED_TRANSFER_FROM_BUFFER" },
++    { 1216, "SVGA_3D_CMD_DX_MOB_FENCE_64" },
++    { 1217, "SVGA_3D_CMD_DX_BIND_ALL_SHADER" },
++    { 1218, "SVGA_3D_CMD_DX_HINT" },
++    { 1219, "SVGA_3D_CMD_DX_BUFFER_UPDATE" },
++    { 1220, "SVGA_3D_CMD_DX_SET_VS_CONSTANT_BUFFER_OFFSET" },
++    { 1221, "SVGA_3D_CMD_DX_SET_PS_CONSTANT_BUFFER_OFFSET" },
++    { 1222, "SVGA_3D_CMD_DX_SET_GS_CONSTANT_BUFFER_OFFSET" },
++    { 1223, "SVGA_3D_CMD_DX_SET_HS_CONSTANT_BUFFER_OFFSET" },
++    { 1224, "SVGA_3D_CMD_DX_SET_DS_CONSTANT_BUFFER_OFFSET" },
++    { 1225, "SVGA_3D_CMD_DX_SET_CS_CONSTANT_BUFFER_OFFSET" },
++    { 1226, "SVGA_3D_CMD_DX_COND_BIND_ALL_SHADER" },
++    { 1227, "SVGA_3D_CMD_DX_MAX" },
++    { 1228, "SVGA_3D_CMD_VIDEO_DEFINE_DECODER" },
++    { 1229, "SVGA_3D_CMD_VIDEO_DESTROY_DECODER" },
++    { 1230, "SVGA_3D_CMD_VIDEO_DEFINE_PROCESSOR" },
++    { 1231, "SVGA_3D_CMD_VIDEO_DESTROY_PROCESSOR" },
++    { 1232, "SVGA_3D_CMD_VIDEO_DECODE_FRAME" },
++    { 1233, "SVGA_3D_CMD_VIDEO_PROCESS_FRAME" },
++    { 1234, "SVGA_3D_CMD_VIDEO_BIND_DECODER_MOB" },
++    { 1235, "SVGA_3D_CMD_VIDEO_READBACK_DECODER_MOB" },
++    { 1236, "SVGA_3D_CMD_GROW_OTABLE" },
++    { 1237, "SVGA_3D_CMD_DX_GROW_COTABLE" },
++    { 1238, "SVGA_3D_CMD_INTRA_SURFACE_COPY" },
++    { 1239, "SVGA_3D_CMD_DEFINE_GB_SURFACE_V3" },
++    { 1240, "SVGA_3D_CMD_DX_RESOLVE_COPY" },
++    { 1241, "SVGA_3D_CMD_DX_PRED_RESOLVE_COPY" },
++    { 1242, "SVGA_3D_CMD_DX_PRED_CONVERT_REGION" },
++    { 1243, "SVGA_3D_CMD_DX_PRED_CONVERT" },
++    { 1244, "SVGA_3D_CMD_WHOLE_SURFACE_COPY" },
++    { 1245, "SVGA_3D_CMD_DX_DEFINE_UA_VIEW" },
++    { 1246, "SVGA_3D_CMD_DX_DESTROY_UA_VIEW" },
++    { 1247, "SVGA_3D_CMD_DX_CLEAR_UA_VIEW_UINT" },
++    { 1248, "SVGA_3D_CMD_DX_CLEAR_UA_VIEW_FLOAT" },
++    { 1249, "SVGA_3D_CMD_DX_COPY_STRUCTURE_COUNT" },
++    { 1250, "SVGA_3D_CMD_DX_SET_UA_VIEWS" },
++    { 1251, "SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED_INDIRECT" },
++    { 1252, "SVGA_3D_CMD_DX_DRAW_INSTANCED_INDIRECT" },
++    { 1253, "SVGA_3D_CMD_DX_DISPATCH" },
++    { 1254, "SVGA_3D_CMD_DX_DISPATCH_INDIRECT" },
++    { 1255, "SVGA_3D_CMD_WRITE_ZERO_SURFACE" },
++    { 1256, "SVGA_3D_CMD_HINT_ZERO_SURFACE" },
++    { 1257, "SVGA_3D_CMD_DX_TRANSFER_TO_BUFFER" },
++    { 1258, "SVGA_3D_CMD_DX_SET_STRUCTURE_COUNT" },
++    { 1259, "SVGA_3D_CMD_LOGICOPS_BITBLT" },
++    { 1260, "SVGA_3D_CMD_LOGICOPS_TRANSBLT" },
++    { 1261, "SVGA_3D_CMD_LOGICOPS_STRETCHBLT" },
++    { 1262, "SVGA_3D_CMD_LOGICOPS_COLORFILL" },
++    { 1263, "SVGA_3D_CMD_LOGICOPS_ALPHABLEND" },
++    { 1264, "SVGA_3D_CMD_LOGICOPS_CLEARTYPEBLEND" },
++    { 1265, "SVGA_3D_CMD_DX_COPY_COTABLE_INTO_MOB" },
++    { 1266, "SVGA_3D_CMD_UPDATE_GB_SCREENTARGET_V2" },
++    { 1267, "SVGA_3D_CMD_DEFINE_GB_SURFACE_V4" },
++    { 1268, "SVGA_3D_CMD_DX_SET_CS_UA_VIEWS" },
++    { 1269, "SVGA_3D_CMD_DX_SET_MIN_LOD" },
++    { 1272, "SVGA_3D_CMD_DX_DEFINE_DEPTHSTENCIL_VIEW_V2" },
++    { 1273, "SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT_WITH_MOB" },
++    { 1274, "SVGA_3D_CMD_DX_SET_SHADER_IFACE" },
++    { 1275, "SVGA_3D_CMD_DX_BIND_STREAMOUTPUT" },
++    { 1276, "SVGA_3D_CMD_SURFACE_STRETCHBLT_NON_MS_TO_MS" },
++    { 1277, "SVGA_3D_CMD_DX_BIND_SHADER_IFACE" },
++    { 1278, "SVGA_3D_CMD_UPDATE_GB_SCREENTARGET_MOVE" },
++    { 1281, "SVGA_3D_CMD_DX_PRED_STAGING_COPY" },
++    { 1282, "SVGA_3D_CMD_DX_STAGING_COPY" },
++    { 1283, "SVGA_3D_CMD_DX_PRED_STAGING_COPY_REGION" },
++    { 1284, "SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_V2" },
++    { 1285, "SVGA_3D_CMD_DX_SET_INDEX_BUFFER_V2" },
++    { 1286, "SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_OFFSET_AND_SIZE" },
++    { 1287, "SVGA_3D_CMD_DX_SET_INDEX_BUFFER_OFFSET_AND_SIZE" },
++    { 1288, "SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE_V2" },
++    { 1289, "SVGA_3D_CMD_DX_PRED_STAGING_CONVERT_REGION" },
++    { 1290, "SVGA_3D_CMD_DX_PRED_STAGING_CONVERT" },
++    { 1291, "SVGA_3D_CMD_DX_STAGING_BUFFER_COPY" },
++    { 1303, "SVGA_3D_CMD_MAX" },
++    { 3000, "SVGA_3D_CMD_FUTURE_MAX" },
++};
++
++static const char *vmsvga_cmd_name_by_id(uint32_t id)
++{
++    uint32_t lo = 0, hi = G_N_ELEMENTS(vmsvga_cmd_names);
++
++    while (lo < hi) {
++        uint32_t mid = (lo + hi) / 2;
++
++        if (vmsvga_cmd_names[mid].id == id) {
++            return vmsvga_cmd_names[mid].name;
++        }
++        if (vmsvga_cmd_names[mid].id < id) {
++            lo = mid + 1;
++        } else {
++            hi = mid;
++        }
++    }
++    return NULL;
++}
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_diag.c b/hw/display/vmware_vga_diag.c
+--- a/hw/display/vmware_vga_diag.c	1970-01-01 08:00:00.000000000 +0800
++++ b/hw/display/vmware_vga_diag.c	2026-12-04 12:08:25.819238249 +0800
+@@ -0,0 +1,294 @@
++/*
++ * File-backed diagnostic trace for the VMware SVGA device.
++ *
++ * Answering "why is the screen black?" from a single capture: every command
++ * the guest submits, every presentation attempt, every readback result and
++ * every early-out that discards a frame is written as exactly one line to a
++ * file outside logcat.
++ *
++ * DISABLED BY DEFAULT.  The Aero bring-up is done and the trace is pure
++ * overhead in normal use: it opens /sdcard/limbo-vmvga.log, samples the
++ * scanout every two seconds and writes a line per FIFO command.  Build with
++ * -DLIMBO_VMVGA_DIAG=1 (or flip the default below) to bring it back; when it
++ * is off every vmsvga_diag* call compiles to nothing and no string, file or
++ * stderr line from this module reaches the binary.
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++
++#ifndef LIMBO_VMVGA_DIAG
++#define LIMBO_VMVGA_DIAG 0
++#endif
++
++#if LIMBO_VMVGA_DIAG
++
++#define VMSVGA_DIAG_MAX_BYTES (64u * 1024u * 1024u)
++#define VMSVGA_DIAG_CMD_BUCKETS 2048u
++/* Per command, per second.  A full-screen Aero composition can submit several
++ * thousand state-setting packets per second; past this budget the packet is
++ * counted but not printed so the file keeps its shape and the device does not
++ * stall on stdio. */
++#define VMSVGA_DIAG_CMD_BUDGET 120u
++
++static FILE *vmsvga_diag_file;
++static int64_t vmsvga_diag_t0;
++static uint64_t vmsvga_diag_seq;
++static int64_t vmsvga_diag_second = -1;
++static uint32_t vmsvga_diag_count[VMSVGA_DIAG_CMD_BUCKETS];
++static uint32_t vmsvga_diag_dropped[VMSVGA_DIAG_CMD_BUCKETS];
++static char vmsvga_diag_path[PATH_MAX];
++
++static void vmsvga_diag_rotate_locked(void)
++{
++    char backup[PATH_MAX + 8];
++
++    if (vmsvga_diag_file == NULL) {
++        return;
++    }
++    if (ftello(vmsvga_diag_file) < (off_t)VMSVGA_DIAG_MAX_BYTES) {
++        return;
++    }
++
++    fclose(vmsvga_diag_file);
++    vmsvga_diag_file = NULL;
++
++    snprintf(backup, sizeof(backup), "%s.1", vmsvga_diag_path);
++    rename(vmsvga_diag_path, backup);
++    vmsvga_diag_file = fopen(vmsvga_diag_path, "w");
++    if (vmsvga_diag_file != NULL) {
++        fprintf(vmsvga_diag_file,
++                "=== rotated at %" PRIu64 " events ===\n", vmsvga_diag_seq);
++        fflush(vmsvga_diag_file);
++    }
++}
++
++static void vmsvga_diag_open(void)
++{
++    /* /sdcard first: that is the one place the user can open with any file
++     * manager.  On Android 11+ this only works when the app still holds
++     * WRITE_EXTERNAL_STORAGE, so the app-private external directory arrives
++     * through LIMBO_DIAG_FILE and is tried right after. */
++    static const char *const candidates[] = {
++        "/sdcard/limbo-vmvga.log",
++        "/storage/emulated/0/limbo-vmvga.log",
++        "/data/local/tmp/limbo-vmvga.log",
++    };
++    const char *env = getenv("LIMBO_DIAG_FILE");
++    char home_path[PATH_MAX];
++    const char *home = getenv("HOME");
++    size_t i;
++
++    if (vmsvga_diag_file != NULL) {
++        return;
++    }
++
++    vmsvga_diag_t0 = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++
++    /* Shared storage wins when it is writable: it is the only location the
++     * user can open without root or a debug build. */
++    for (i = 0; vmsvga_diag_file == NULL && i < G_N_ELEMENTS(candidates); i++) {
++        vmsvga_diag_file = fopen(candidates[i], "w");
++        if (vmsvga_diag_file != NULL) {
++            snprintf(vmsvga_diag_path, sizeof(vmsvga_diag_path), "%s",
++                     candidates[i]);
++        }
++    }
++
++    /* Android 11+ denies /sdcard to apps without WRITE_EXTERNAL_STORAGE.
++     * The app passes a path it is guaranteed to own so the trace never
++     * silently degrades to a no-op. */
++    if (vmsvga_diag_file == NULL && env != NULL && env[0] != '\0') {
++        vmsvga_diag_file = fopen(env, "w");
++        if (vmsvga_diag_file != NULL) {
++            snprintf(vmsvga_diag_path, sizeof(vmsvga_diag_path), "%s", env);
++        }
++    }
++
++    if (vmsvga_diag_file == NULL && home != NULL && home[0] != '\0') {
++        snprintf(home_path, sizeof(home_path), "%s/limbo-vmvga.log", home);
++        vmsvga_diag_file = fopen(home_path, "w");
++        if (vmsvga_diag_file != NULL) {
++            snprintf(vmsvga_diag_path, sizeof(vmsvga_diag_path), "%s",
++                     home_path);
++        }
++    }
++
++    if (vmsvga_diag_file == NULL) {
++        return;
++    }
++
++    setvbuf(vmsvga_diag_file, NULL, _IOLBF, 0);
++    fprintf(vmsvga_diag_file, "=== Limbo VMVGA diag ===\n");
++    fprintf(vmsvga_diag_file, "path=%s\n", vmsvga_diag_path);
++    fprintf(vmsvga_diag_file, "columns: @ms event# EVENT detail...\n");
++    fflush(vmsvga_diag_file);
++    /* One line only: so the destination is discoverable even when the file
++     * itself was created somewhere unexpected. */
++    fprintf(stderr, "VMVGA diag: %s\n", vmsvga_diag_path);
++}
++
++static inline bool vmsvga_diag_ready(void)
++{
++    if (vmsvga_diag_file == NULL) {
++        vmsvga_diag_open();
++    }
++    return vmsvga_diag_file != NULL;
++}
++
++static void vmsvga_diag(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
++
++static void vmsvga_diag(const char *fmt, ...)
++{
++    va_list ap;
++    int64_t now;
++
++    if (!vmsvga_diag_ready()) {
++        return;
++    }
++
++    now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++    fprintf(vmsvga_diag_file, "@%" PRId64 " #%06" PRIu64 " ",
++            now - vmsvga_diag_t0, ++vmsvga_diag_seq);
++    va_start(ap, fmt);
++    vfprintf(vmsvga_diag_file, fmt, ap);
++    va_end(ap);
++    fputc('\n', vmsvga_diag_file);
++    vmsvga_diag_rotate_locked();
++}
++
++/*
++ * Per-command line with a hard per-second budget.
++ *
++ * Everything above the budget is still counted, and the tally is flushed at
++ * the start of the next second, so a pathological burst is visible as
++ * "SUPPRESSED id=... n=..." instead of silently vanishing.
++ */
++static void vmsvga_diag_cmd(uint32_t cmd, uint32_t payload_bytes)
++{
++    const char *name;
++    int64_t second;
++    uint32_t bucket;
++    uint32_t n;
++
++    if (!vmsvga_diag_ready()) {
++        return;
++    }
++
++    second = (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - vmsvga_diag_t0) / 1000;
++    bucket = cmd < VMSVGA_DIAG_CMD_BUCKETS ? cmd : 0;
++
++    if (second != vmsvga_diag_second) {
++        uint32_t i;
++
++        if (vmsvga_diag_second >= 0) {
++            for (i = 0; i < VMSVGA_DIAG_CMD_BUCKETS; i++) {
++                if (vmsvga_diag_dropped[i] != 0) {
++                    const char *dn = vmsvga_cmd_name_by_id(i);
++
++                    vmsvga_diag("SUPPRESSED id=%u %s n=%u", i,
++                                dn != NULL ? dn : "?", vmsvga_diag_dropped[i]);
++                    vmsvga_diag_dropped[i] = 0;
++                }
++            }
++        }
++        memset(vmsvga_diag_count, 0, sizeof(vmsvga_diag_count));
++        vmsvga_diag_second = second;
++    }
++
++    n = ++vmsvga_diag_count[bucket];
++    if (n > VMSVGA_DIAG_CMD_BUDGET) {
++        vmsvga_diag_dropped[bucket]++;
++        return;
++    }
++
++    name = vmsvga_cmd_name_by_id(cmd);
++    vmsvga_diag("CMD id=%u %s len=%u", cmd, name != NULL ? name : "?", payload_bytes);
++}
++
++/*
++ * Screen sampling.
++ *
++ * This is the one measurement that separates "presentation is broken" from
++ * "presentation works and the frame really is black".  Reads the storage the
++ * frontend is actually scanning out, counts non-zero pixels on a coarse grid
++ * and reports the top-left pixel so a channel swap is visible too.
++ */
++static void vmsvga_diag_scanout(struct vmsvga_state_s *s,
++                               const char *reason)
++{
++    uint8_t *base = NULL;
++    size_t size = 0;
++    uint32_t stride = 0;
++    uint32_t width;
++    uint32_t height;
++    uint32_t x;
++    uint32_t y;
++    uint32_t step_x;
++    uint32_t step_y;
++    uint64_t sampled = 0;
++    uint64_t nonzero = 0;
++    uint32_t first = 0;
++    bool have_first = false;
++
++    if (!vmsvga_diag_ready() || s == NULL) {
++        return;
++    }
++
++    if (!vmsvga_screen_storage(s, &base, &size, &stride) ||
++        base == NULL || stride < 4) {
++        vmsvga_diag("SCANOUT %s storage=none", reason);
++        return;
++    }
++
++    width = s->screen_width;
++    height = s->screen_height;
++    if (width == 0 || height == 0 ||
++        (uint64_t)stride * height > size) {
++        vmsvga_diag("SCANOUT %s storage=bad w=%u h=%u stride=%u size=%zu",
++                    reason, width, height, stride, size);
++        return;
++    }
++
++    step_x = MAX(1u, width / 64u);
++    step_y = MAX(1u, height / 64u);
++
++    for (y = 0; y < height; y += step_y) {
++        const uint8_t *row = base + (size_t)y * stride;
++
++        for (x = 0; x < width; x += step_x) {
++            const uint8_t *p = row + (size_t)x * 4u;
++
++            sampled++;
++            if (p[0] != 0 || p[1] != 0 || p[2] != 0) {
++                nonzero++;
++            }
++            if (!have_first) {
++                first = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
++                        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++                have_first = true;
++            }
++        }
++    }
++
++    vmsvga_diag("SCANOUT %s w=%u h=%u stride=%u nonzero=%" PRIu64 "/%" PRIu64
++                " first=0x%08x",
++                reason, width, height, stride, nonzero, sampled, first);
++}
++
++#else /* !LIMBO_VMVGA_DIAG */
++
++#define vmsvga_diag(...)         do { } while (0)
++#define vmsvga_diag_cmd(...)     do { } while (0)
++#define vmsvga_diag_scanout(...) do { } while (0)
++
++/* The command-name table is included unconditionally and is otherwise only
++ * referenced by the trace above; keep the compiler from warning about it
++ * without emitting anything. */
++static inline void vmsvga_diag_cmd_names_keep(void) G_GNUC_UNUSED;
++static inline void vmsvga_diag_cmd_names_keep(void)
++{
++    (void)vmsvga_cmd_name_by_id(0);
++}
++
++#endif /* LIMBO_VMVGA_DIAG */
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_dxvk.c b/hw/display/vmware_vga_dxvk.c
+--- a/hw/display/vmware_vga_dxvk.c	2026-12-07 16:25:09.482942579 +0800
++++ b/hw/display/vmware_vga_dxvk.c	2026-12-06 16:45:18.025239119 +0800
+@@ -444,7 +444,13 @@
+ #define VMSVGA3D_DXVK_CONFIG_FILE_ENV "DXVK_CONFIG_FILE"
+ #define VMSVGA3D_DXVK_CONFIG_FILE_VALUE "/dev/null"
+ #define VMSVGA3D_DXVK_LOG_LEVEL_ENV "DXVK_LOG_LEVEL"
+-#define VMSVGA3D_DXVK_LOG_LEVEL_QUIET "none"
++/*
++ * DXVK reads DXVK_LOG_LEVEL once, when its Logger singleton is constructed
++ * during dlopen().  Keep the level at "warn": a healthy start-up then produces
++ * no Vulkan chatter in logcat, while a failed device or swapchain creation
++ * still leaves its reason in the log.
++ */
++#define VMSVGA3D_DXVK_LOG_LEVEL_DEFAULT "warn"
+ 
+ #define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"
+ #define VMSVGA3D_DXVK_VULKAN_API_1_3 ((1u << 22) | (3u << 12))
+@@ -455,6 +461,8 @@
+ #define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"
+ #define VMSVGA3D_DXVK_VK_KHR_MAINTENANCE5 "VK_KHR_maintenance5"
+ #define VMSVGA3D_DXVK_VK_EXT_ROBUSTNESS2 "VK_EXT_robustness2"
++#define VMSVGA3D_DXVK_VK_KHR_SWAPCHAIN "VK_KHR_swapchain"
++#define VMSVGA3D_DXVK_VK_KHR_DYNAMIC_RENDERING "VK_KHR_dynamic_rendering"
+ #define VMSVGA3D_DXVK_VK_MAX_EXTENSION_NAME_SIZE 256u
+ #define VMSVGA3D_DXVK_VK_PROPERTIES_BUFFER_SIZE 4096u
+ 
+@@ -1723,6 +1731,83 @@
+ }
+ 
+ /*
++ * DXVK writes '<exe>_d3d11.log' next to DXVK_LOG_PATH, or nowhere when the
++ * variable is unset.  Point it at the same private directory that holds the
++ * ICD manifest so that a startup failure inside DXVK can be diagnosed from
++ * logcat-free field reports.
++ */
++static void vmsvga3d_dxvk_set_log_path(const char *manifest)
++{
++    char dir[PATH_MAX];
++    const char *slash;
++
++    if (manifest == NULL) {
++        return;
++    }
++
++    slash = strrchr(manifest, '/');
++    if (slash == NULL || slash == manifest) {
++        return;
++    }
++
++    snprintf(dir, sizeof(dir), "%.*s", (int)(slash - manifest), manifest);
++    setenv("DXVK_LOG_PATH", dir, 1);
++}
++
++/*
++ * DXVK writes to stderr and to DXVK_LOG_PATH.  The native side of the app
++ * forwards the former through a pipe that the Java layer drains on a worker
++ * thread, which is not guaranteed to keep the tail of a burst during process
++ * startup.  Replaying the files here guarantees that a failed initialization
++ * leaves its reason in logcat.
++ */
++void vmsvga3d_dxvk_dump_logs(void)
++{
++    const char *dir = g_getenv("DXVK_LOG_PATH");
++    GDir *log_dir;
++    const char *name;
++
++    if (dir == NULL || dir[0] == '\0') {
++        return;
++    }
++
++    log_dir = g_dir_open(dir, 0, NULL);
++    if (log_dir == NULL) {
++        return;
++    }
++
++    while ((name = g_dir_read_name(log_dir)) != NULL) {
++        char buffer[2048];
++        char *path;
++        FILE *file;
++        unsigned int lines = 0;
++
++        if (!g_str_has_suffix(name, ".log")) {
++            continue;
++        }
++
++        path = g_build_filename(dir, name, NULL);
++        file = fopen(path, "r");
++        if (file == NULL) {
++            g_free(path);
++            continue;
++        }
++
++        fprintf(stderr, "VMVGA: ---- begin %s ----\n", name);
++        while (lines < 400 && fgets(buffer, sizeof(buffer), file) != NULL) {
++            fputs(buffer, stderr);
++            lines++;
++        }
++        fprintf(stderr, "VMVGA: ---- end %s ----\n", name);
++
++        fclose(file);
++        g_free(path);
++    }
++
++    g_dir_close(log_dir);
++}
++
++/*
+  * Android packages libraries as plain lib<name>.so, and its Vulkan loader has
+  * no versioned soname either.  Try the canonical Linux soname first so that
+  * desktop builds keep their existing behaviour, then fall back to the names
+@@ -1744,10 +1829,10 @@
+         return cached;
+     }
+     resolved = true;
+-
+     manifest = vmsvga3d_dxvk_icd_manifest(manifest_buf, sizeof(manifest_buf));
+     if (manifest != NULL) {
+         setenv("VK_ICD_FILENAMES", manifest, 1);
++        vmsvga3d_dxvk_set_log_path(manifest);
+         lib = vmsvga3d_dxvk_open_bundled_loader();
+         if (lib != NULL) {
+             /*
+@@ -1756,8 +1841,6 @@
+              * which silently lands on the platform loader.
+              */
+             if (dlsym(lib, "vkCreateHeadlessSurfaceEXT") != NULL) {
+-                fprintf(stderr, "VMVGA: Vulkan loader: bundled, ICD %s\n",
+-                        manifest);
+                 cached = lib;
+                 return cached;
+             }
+@@ -1773,9 +1856,6 @@
+     if (lib == NULL) {
+         lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+     }
+-    if (lib != NULL) {
+-        fprintf(stderr, "VMVGA: Vulkan loader: system\n");
+-    }
+     cached = lib;
+     return cached;
+ }
+@@ -1986,12 +2066,18 @@
+                 properties, count, VMSVGA3D_DXVK_VK_KHR_MAINTENANCE5);
+             bool has_robustness2 = vmsvga3d_dxvk_has_extension(
+                 properties, count, VMSVGA3D_DXVK_VK_EXT_ROBUSTNESS2);
++            bool has_swapchain = vmsvga3d_dxvk_has_extension(
++                properties, count, VMSVGA3D_DXVK_VK_KHR_SWAPCHAIN);
++            bool has_dynamic_rendering = vmsvga3d_dxvk_has_extension(
++                properties, count, VMSVGA3D_DXVK_VK_KHR_DYNAMIC_RENDERING);
+ 
+             warn_report("VMVGA: device extension probe: count=%u "
+-                        "maintenance5=%d robustness2=%d first=%s",
++                        "maintenance5=%d robustness2=%d swapchain=%d "
++                        "dynamic_rendering=%d first=%s",
+                         count, has_maintenance5, has_robustness2,
++                        has_swapchain, has_dynamic_rendering,
+                         count > 0 ? properties[0].extension_name : "");
+-            compatible = has_maintenance5 && has_robustness2;
++            compatible = has_maintenance5 && has_robustness2 && has_swapchain;
+         } else {
+             warn_report("VMVGA: device extension probe failed: %d", result);
+         }
+@@ -2165,7 +2251,14 @@
+         destroy_instance(instance, NULL);
+     }
+ 
+-    dlclose(vulkan);
++    /*
++     * Keep the loader resident.  vmsvga3d_dxvk_open_vulkan() caches this
++     * handle and the WSI shim receives the same one; dlclose() here made both
++     * of them dlsym() an invalid handle.  Reloading Turnip a second time is
++     * also what turned into an empty device list on Adreno 650, so let DXVK
++     * inherit the instance the probe already validated.  The loader is a few
++     * hundred KiB and lives as long as the VM.
++     */
+     return success;
+ }
+ 
+@@ -2270,9 +2363,9 @@
+     }
+ 
+     if (!g_setenv(VMSVGA3D_DXVK_LOG_LEVEL_ENV,
+-                  VMSVGA3D_DXVK_LOG_LEVEL_QUIET, true)) {
++                  VMSVGA3D_DXVK_LOG_LEVEL_DEFAULT, true)) {
+         error_setg(errp, "failed to set %s=%s", VMSVGA3D_DXVK_LOG_LEVEL_ENV,
+-                   VMSVGA3D_DXVK_LOG_LEVEL_QUIET);
++                   VMSVGA3D_DXVK_LOG_LEVEL_DEFAULT);
+         g_free(*saved);
+         *saved = NULL;
+         return false;
+@@ -2365,6 +2458,22 @@
+         offsetof(VMSVGA3DDxvkPresentParameters, presentation_interval) !=
+         (sizeof(void *) == 8 ? 60 : 52));
+ 
++    /*
++     * IDirect3D9::GetAdapterCount sits right after IUnknown and
++     * RegisterSoftwareDevice.  A zero here means DXVK never saw a Vulkan
++     * device, which is a different failure than a rejected swapchain.
++     */
++    {
++        VMSVGA3DDxvkComFunction count_entry;
++        uint32_t (*get_adapter_count)(void *) = NULL;
++
++        count_entry = vmsvga3d_dxvk_vtable_entry(dxvk->d3d9, 4u);
++        memcpy(&get_adapter_count, &count_entry, sizeof(get_adapter_count));
++        if (get_adapter_count != NULL && get_adapter_count(dxvk->d3d9) == 0) {
++            fprintf(stderr, "VMVGA: DXVK reports no Vulkan adapter\n");
++        }
++    }
++
+     create_entry = vmsvga3d_dxvk_vtable_entry(
+         dxvk->d3d9, VMSVGA3D_DXVK_IDIRECT3D9_CREATE_DEVICE);
+     memcpy(&create_device, &create_entry, sizeof(create_device));
+@@ -2383,6 +2492,8 @@
+                            &dxvk->d3d9_device);
+ 
+     if (result < 0 || dxvk->d3d9_device == NULL) {
++        int32_t hardware_result = result;
++
+         if (dxvk->d3d9_device != NULL) {
+             vmsvga3d_dxvk_release(dxvk->d3d9_device,
+                                   VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+@@ -2394,6 +2505,9 @@
+                                VMSVGA3D_DXVK_D3DDEVTYPE_HAL,
+                                present.device_window, behavior_flags, &present,
+                                &dxvk->d3d9_device);
++        fprintf(stderr,
++                "VMVGA: D3D9 CreateDevice: hardware=0x%08x software=0x%08x\n",
++                (uint32_t)hardware_result, (uint32_t)result);
+     }
+ 
+     if (result < 0 || dxvk->d3d9_device == NULL) {
+@@ -2439,10 +2553,26 @@
+         goto fail_unlocked;
+     }
+ 
++    /*
++     * A rejected ICD otherwise surfaces only as DXVK's "No adapters found",
++     * which does not say whether the loader, the manifest or the driver was
++     * at fault.  "error" is silent on a healthy setup.
++     */
++    if (g_getenv("VK_LOADER_DEBUG") == NULL) {
++        g_setenv("VK_LOADER_DEBUG", "error", true);
++    }
++
+     if (!vmsvga3d_dxvk_vulkan_probe(errp)) {
+         goto fail_unlocked;
+     }
+ 
++    {
++        const char *manifest = g_getenv("VK_ICD_FILENAMES");
++
++        fprintf(stderr, "VMVGA: ICD manifest: %s\n",
++                manifest != NULL ? manifest : "(unset)");
++    }
++
+     /* DXVK initialization reads process-global environment variables. */
+     g_mutex_lock(&vmsvga3d_dxvk_init_lock);
+     if (!vmsvga3d_dxvk_set_log_environment(debug, &saved_log_level,
+@@ -13196,6 +13326,29 @@
+         vmsvga3d_dxvk_release(source_surface,
+                               VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+     }
++    {
++        uint32_t first G_GNUC_UNUSED = 0;
++        uint32_t nz G_GNUC_UNUSED = 0;
++
++        if (data != NULL && bytes_per_pixel >= 3 && row_pitch != 0 &&
++            data_size >= 3) {
++            const uint8_t *bytes = data;
++            uint32_t scan = MIN((uint32_t)data_size, 16384u);
++            uint32_t i;
++
++            first = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
++                    ((uint32_t)bytes[2] << 16);
++            for (i = 0; i + 3 <= scan; i += 4) {
++                if (bytes[i] != 0 || bytes[i + 1] != 0 || bytes[i + 2] != 0) {
++                    nz++;
++                }
++            }
++        }
++        vmsvga_diag("DX9-RB sid=%u ok=%d rects=%u %ux%u bpp=%u "
++                    "first=0x%08x nz4k=%u",
++                    surface != NULL ? surface->sid : 0u, success, rect_count,
++                    source_width, source_height, bytes_per_pixel, first, nz);
++    }
+     return success;
+ #else
+     (void)dxvk;
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_dxvk_wsi.c b/hw/display/vmware_vga_dxvk_wsi.c
+--- a/hw/display/vmware_vga_dxvk_wsi.c	2026-12-07 16:25:09.482942579 +0800
++++ b/hw/display/vmware_vga_dxvk_wsi.c	2026-12-04 12:10:12.332823246 +0800
+@@ -479,12 +479,16 @@
+ 
+     if (!vmsvga3d_dxvk_wsi_valid_window(window) || instance == NULL ||
+         surface == NULL) {
++        fprintf(stderr, "VMVGA: DXVK WSI: invalid surface request window=%p "
++                        "instance=%p surface=%p\n", window, instance, surface);
+         vmsvga3d_dxvk_wsi_set_error("invalid headless Vulkan surface request");
+         return 0;
+     }
+ 
+     if (vmsvga3d_dxvk_vk_get_proc_addr == NULL &&
+         vmsvga3d_dxvk_sdl_vulkan_load_library(NULL) != 0) {
++        fprintf(stderr, "VMVGA: DXVK WSI: no Vulkan loader (%s)\n",
++                vmsvga3d_dxvk_sdl_get_error());
+         return 0;
+     }
+ 
+@@ -493,12 +497,16 @@
+ 
+     memcpy(&create_surface, &create_surface_ptr, sizeof(create_surface));
+     if (create_surface == NULL) {
++        fprintf(stderr, "VMVGA: DXVK WSI: instance %p has no "
++                        "vkCreateHeadlessSurfaceEXT\n", instance);
+         vmsvga3d_dxvk_wsi_set_error("Vulkan device has no VK_EXT_headless_surface");
+         return 0;
+     }
+ 
+     result = create_surface(instance, &create_info, NULL, surface);
+     if (result != 0) {
++        fprintf(stderr, "VMVGA: DXVK WSI: vkCreateHeadlessSurfaceEXT -> %d\n",
++                (int)result);
+         vmsvga3d_dxvk_wsi_set_error("vkCreateHeadlessSurfaceEXT failed");
+         return 0;
+     }
+@@ -775,6 +783,7 @@
+     path = g_build_filename(dir, "libdxvk_wsi_shim.so", NULL);
+     lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+     if (lib == NULL) {
++        fprintf(stderr, "VMVGA: DXVK WSI: %s: %s\n", path, dlerror());
+         return false;
+     }
+ 
+@@ -805,11 +814,23 @@
+      */
+     if (vmsvga3d_dxvk_wsi_vulkan == NULL) {
+         vmsvga3d_dxvk_wsi_vulkan = vmsvga3d_dxvk_open_vulkan();
+-        if (vmsvga3d_dxvk_wsi_vulkan != NULL) {
+-            get_proc_addr = dlsym(vmsvga3d_dxvk_wsi_vulkan,
+-                                  "vkGetInstanceProcAddr");
+-            memcpy(&vmsvga3d_dxvk_vk_get_proc_addr, &get_proc_addr,
+-                   sizeof(get_proc_addr));
++    }
++    if (vmsvga3d_dxvk_wsi_vulkan != NULL &&
++        vmsvga3d_dxvk_vk_get_proc_addr == NULL) {
++        get_proc_addr = dlsym(vmsvga3d_dxvk_wsi_vulkan,
++                              "vkGetInstanceProcAddr");
++        memcpy(&vmsvga3d_dxvk_vk_get_proc_addr, &get_proc_addr,
++               sizeof(get_proc_addr));
++        if (vmsvga3d_dxvk_vk_get_proc_addr == NULL) {
++            /*
++             * The shim can open the loader on its own, so this is not fatal,
++             * but a dead handle here means bionic invalidated the reference
++             * and that is worth seeing in the field log.
++             */
++            fprintf(stderr,
++                    "VMVGA: DXVK WSI: loader %p has no usable "
++                    "vkGetInstanceProcAddr: %s\n",
++                    vmsvga3d_dxvk_wsi_vulkan, dlerror());
+         }
+     }
+ 
+@@ -963,11 +984,13 @@
+     g_mutex_lock(&vmsvga3d_dxvk_wsi_lock);
+ 
+     if (vmsvga3d_dxvk_wsi_users > 0 && --vmsvga3d_dxvk_wsi_users == 0) {
+-        if (vmsvga3d_dxvk_wsi_vulkan != NULL) {
+-            dlclose(vmsvga3d_dxvk_wsi_vulkan);
+-            vmsvga3d_dxvk_wsi_vulkan = NULL;
+-            vmsvga3d_dxvk_vk_get_proc_addr = NULL;
+-        }
++        /*
++         * The loader handle is owned by vmsvga3d_dxvk_open_vulkan(), which
++         * caches it for the process lifetime; dropping our reference here
++         * would leave that cache pointing at unmapped memory, and the next
++         * renderer would then fail with a bogus "no vkEnumerateInstanceVersion".
++         * DXVK keeps its own reference, so leaving ours alone costs nothing.
++         */
+         if (vmsvga3d_dxvk_wsi_shim != NULL) {
+             dlclose(vmsvga3d_dxvk_wsi_shim);
+             vmsvga3d_dxvk_wsi_shim = NULL;
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_vgpu10.c b/hw/display/vmware_vga_vgpu10.c
+--- a/hw/display/vmware_vga_vgpu10.c	2026-12-07 16:25:09.486942699 +0800
++++ b/hw/display/vmware_vga_vgpu10.c	2026-12-01 21:30:36.832505314 +0800
+@@ -15331,6 +15331,53 @@
+     return true;
+ }
+ 
++/*
++ * A PRESENTBLT that cannot be carried out leaves the guest looking at the
++ * last frame we managed to show.  On a composited desktop (Aero/DWM) that
++ * surfaces as a plain black screen with no other symptom, so report the
++ * rejections without requiring the device debug property: the first three
++ * occurrences of every distinct reason, plus a slow heartbeat on success.
++ */
++static uint64_t vmsvga3d_present_blt_ok;
++static uint64_t vmsvga3d_present_blt_rejected;
++static const char *vmsvga3d_present_blt_last_reason;
++static uint32_t vmsvga3d_present_blt_reason_count;
++
++static void vmsvga3d_present_blt_reject_report(const char *reason)
++{
++    vmsvga3d_present_blt_rejected++;
++
++    if (reason != vmsvga3d_present_blt_last_reason) {
++        vmsvga3d_present_blt_last_reason = reason;
++        vmsvga3d_present_blt_reason_count = 0;
++    }
++
++    vmsvga3d_present_blt_reason_count++;
++    if (vmsvga3d_present_blt_reason_count <= 3 ||
++        (vmsvga3d_present_blt_reason_count % 300) == 0) {
++        fprintf(stderr,
++                "VMVGA-3D: PRESENTBLT rejected %s (this=%u rejected=%llu "
++                "ok=%llu)\n", reason, vmsvga3d_present_blt_reason_count,
++                (unsigned long long)vmsvga3d_present_blt_rejected,
++                (unsigned long long)vmsvga3d_present_blt_ok);
++    }
++}
++
++static void vmsvga3d_present_blt_ok_report(void)
++{
++    vmsvga3d_present_blt_ok++;
++
++    if (vmsvga3d_present_blt_ok <= 3 ||
++        (vmsvga3d_present_blt_ok % 1000) == 0) {
++        fprintf(stderr,
++                "VMVGA-3D: PRESENTBLT ok=%llu rejected=%llu last-reject=%s\n",
++                (unsigned long long)vmsvga3d_present_blt_ok,
++                (unsigned long long)vmsvga3d_present_blt_rejected,
++                vmsvga3d_present_blt_last_reason != NULL ?
++                    vmsvga3d_present_blt_last_reason : "none");
++    }
++}
++
+ static bool vmsvga3d_d3d10_present_blt_live(
+     struct vmsvga_state_s *s, uint32_t cid,
+     const SVGA3dCmdDXPresentBlt *command)
+@@ -15355,6 +15402,7 @@
+ 
+ #define VMSVGA3D_PRESENTBLT_REJECT(reason)                              \
+     do {                                                                \
++        vmsvga3d_present_blt_reject_report(reason);                     \
+         VMVGA_TRACE_LOCAL(                                              \
+             VMVGA_TRACE_3D,                                             \
+             "PRESENTBLT reject=%s gen=%u cid=%u src=%u/%u "            \
+@@ -15576,6 +15624,7 @@
+         VMSVGA3D_PRESENTBLT_REJECT("dirty-mark");
+     }
+ #undef VMSVGA3D_PRESENTBLT_REJECT
++    vmsvga3d_present_blt_ok_report();
+     return true;
+ }
+ 
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_vgpu9.c b/hw/display/vmware_vga_vgpu9.c
+--- a/hw/display/vmware_vga_vgpu9.c	2026-12-07 16:25:09.483942609 +0800
++++ b/hw/display/vmware_vga_vgpu9.c	2026-12-03 20:19:14.130675076 +0800
+@@ -4196,6 +4196,11 @@
+     success = true;
+ 
+ out:
++    if (!success) {
++        vmsvga_diag("D3D9-DRAW fail cid=%u range=%d stage=%s", cid,
++                    failure_range == UINT32_MAX ? -1 : (int)failure_range,
++                    failure_stage != NULL ? failure_stage : "unknown");
++    }
+     if (trace && !success) {
+         if (failure_range == UINT32_MAX) {
+             fprintf(stderr,
+@@ -4248,6 +4253,13 @@
+                                       SVGA3D_SHADERTYPE_MIN]);
+     }
+ 
++    if (s->svga3d != NULL) {
++        if (success) {
++            s->svga3d->draw_gpu_ok++;
++        } else {
++            s->svga3d->draw_gpu_fail++;
++        }
++    }
+     return success ? VMSVGA3D_D3D9_ACCEL_COMPLETE
+                    : VMSVGA3D_D3D9_ACCEL_FAILED;
+ }
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_vmvga.c b/hw/display/vmware_vga_vmvga.c
+--- a/hw/display/vmware_vga_vmvga.c	2026-12-07 16:25:09.475942367 +0800
++++ b/hw/display/vmware_vga_vmvga.c	2026-12-06 17:50:16.583584073 +0800
+@@ -727,6 +727,149 @@
+     return trace_event_get_state_backends(TRACE_VMWARE_VALUE_WRITE);
+ }
+ 
++/*
++ * Diagnostic trace switch, shared with vmware_vga_diag.c.
++ *
++ * Everything below (probe counters, periodic VMVGA: probe heartbeat, the
++ * file-backed event trace) is off by default.  Build with
++ * -DLIMBO_VMVGA_DIAG=1 to bring it back for a debugging session.
++ */
++#ifndef LIMBO_VMVGA_DIAG
++#define LIMBO_VMVGA_DIAG 0
++#endif
++
++/*
++ * Guest activity probe.
++ *
++ * "Black screen and a completely silent QEMU log" has two very different
++ * causes: the guest never took the SVGA device over, or it only drives the 2D
++ * path and never submits 3D work.  Without a counter both look identical from
++ * the outside, and asking for debug=on floods the log with per-command tracing
++ * that buries the summary.
++ *
++ * Keep a tiny always-on counter: mode/driver registers reported once per
++ * distinct value, FIFO traffic split into 2D / legacy-3D / DX, and one summary
++ * line every few seconds from the display refresh callback (which runs even
++ * when the guest submits nothing, so the log also proves the pipe is alive).
++ */
++typedef struct VMSVGAProbe {
++    int64_t last_report_ms;
++    uint64_t fifo_runs;
++    uint64_t fifo_empty;
++    uint64_t cmd_total;
++    uint64_t cmd_2d;
++    uint64_t cmd_3d;
++    uint64_t cmd_dx;
++    uint64_t cmd_other;
++    int64_t last_cmd;
++    /* Screen-target presentation funnel.  The guest renders into a GB surface
++     * and asks for it with UPDATE_GB_SCREENTARGET; each of these counters is
++     * one of the early-outs on the way to the frontend. */
++    uint64_t st_update;
++    uint64_t st_update_sid;
++    uint64_t st_update_nomob;
++    uint64_t st_update_ok;
++    uint64_t st_update_fail;
++    uint64_t st_bind;
++    uint64_t st_bind_ok;
++    uint64_t st_bind_fail;
++    uint8_t reg_seen[SVGA_REG_TOP];
++    uint32_t reg_value[SVGA_REG_TOP];
++} VMSVGAProbe;
++
++static VMSVGAProbe vmsvga_probe;
++
++static const char *vmsvga_probe_reg_name(uint32_t index)
++{
++    switch (index) {
++    case SVGA_REG_ID:
++        return "SVGA_REG_ID";
++    case SVGA_REG_ENABLE:
++        return "SVGA_REG_ENABLE";
++    case SVGA_REG_WIDTH:
++        return "SVGA_REG_WIDTH";
++    case SVGA_REG_HEIGHT:
++        return "SVGA_REG_HEIGHT";
++    case SVGA_REG_BITS_PER_PIXEL:
++        return "SVGA_REG_BITS_PER_PIXEL";
++    case SVGA_REG_CONFIG_DONE:
++        return "SVGA_REG_CONFIG_DONE";
++    case SVGA_REG_GUEST_DRIVER_ID:
++        return "SVGA_REG_GUEST_DRIVER_ID";
++    case SVGA_REG_GUEST_DRIVER_VERSION1:
++        return "SVGA_REG_GUEST_DRIVER_VERSION1";
++    case SVGA_REG_MEM_START:
++        return "SVGA_REG_MEM_START";
++    case SVGA_REG_MEM_SIZE:
++        return "SVGA_REG_MEM_SIZE";
++    case SVGA_REG_FIFO_CAPS:
++        return "SVGA_REG_FIFO_CAPS";
++    default:
++        return NULL;
++    }
++}
++
++/* Report mode changes and driver takeover once per distinct value.  This is
++ * the only way to tell "the guest driver never loaded" apart from "the driver
++ * loaded but submits nothing". */
++static bool vmsvga_probe_reg_write(uint32_t index, uint32_t value)
++{
++    const char *name = vmsvga_probe_reg_name(index);
++
++    if (name == NULL || index >= SVGA_REG_TOP) {
++        return false;
++    }
++    if (vmsvga_probe.reg_seen[index] && vmsvga_probe.reg_value[index] == value) {
++        return false;
++    }
++    vmsvga_probe.reg_seen[index] = 1;
++    vmsvga_probe.reg_value[index] = value;
++    return true;
++}
++
++#if LIMBO_VMVGA_DIAG
++static void vmsvga_probe_flush(struct vmsvga_state_s *s, const char *reason,
++                               bool force)
++{
++    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++
++    (void)s;
++    if (!force && now - vmsvga_probe.last_report_ms < 5000) {
++        return;
++    }
++    vmsvga_probe.last_report_ms = now;
++
++    fprintf(stderr,
++            "VMVGA: probe %s runs=%" PRIu64 " empty=%" PRIu64
++            " cmds=%" PRIu64 " 2d=%" PRIu64 " 3d=%" PRIu64 " dx=%" PRIu64
++            " other=%" PRIu64 " last=%" PRIu64 "\n",
++            reason, vmsvga_probe.fifo_runs, vmsvga_probe.fifo_empty,
++            vmsvga_probe.cmd_total, vmsvga_probe.cmd_2d,
++            vmsvga_probe.cmd_3d, vmsvga_probe.cmd_dx,
++            vmsvga_probe.cmd_other, (uint64_t)vmsvga_probe.last_cmd);
++
++    if (vmsvga_probe.st_update != 0 || vmsvga_probe.st_bind != 0) {
++        fprintf(stderr,
++                "VMVGA: probe screen upd=%" PRIu64 " sid-skip=%" PRIu64
++                " nomob-skip=%" PRIu64 " dirty-ok=%" PRIu64
++                " dirty-fail=%" PRIu64 " bind=%" PRIu64 " bind-ok=%" PRIu64
++                " bind-fail=%" PRIu64 "\n",
++                vmsvga_probe.st_update, vmsvga_probe.st_update_sid,
++                vmsvga_probe.st_update_nomob, vmsvga_probe.st_update_ok,
++                vmsvga_probe.st_update_fail, vmsvga_probe.st_bind,
++                vmsvga_probe.st_bind_ok, vmsvga_probe.st_bind_fail);
++    }
++}
++#else
++static void vmsvga_probe_flush(struct vmsvga_state_s *s, const char *reason,
++                               bool force)
++{
++    (void)s;
++    (void)reason;
++    (void)force;
++}
++#endif
++
+ static void vmsvga_trace_gmr2_clear(struct vmsvga_state_s *s);
+ static void vmsvga3d_trace_vgpu9_frame_state(struct vmsvga_state_s *s,
+                                                const char *reason);
+@@ -4478,7 +4621,11 @@
+ 
+ static inline uint32_t vmsvga_qemu_rgb(uint8_t r, uint8_t g, uint8_t b)
+ {
+-    return ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
++    /* QEMUCursor stores 0xAARRGGBB (the layout every other display backend
++     * hands to SDL/pixman).  Packing BGR here swapped red and blue, which
++     * showed up as a blue pointer turning yellow once the cursor became a
++     * host-side overlay. */
++    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+ }
+ 
+ static inline uint32_t vmsvga_cursor_color(struct vmsvga_state_s *s,
+@@ -5309,9 +5456,43 @@
+     struct vmsvga_state_s *s, uint32_t dx_context, const void *commands,
+     uint32_t size, uint32_t *error_offset);
+ 
++#include "vmware_vga_cmd_names.h"
+ #include "vmware_vga_gmr.c"
++#include "vmware_vga_diag.c"
+ #include "vmware_vga_3d.c"
+ 
++/*
++ * FIFO command classifier for the guest activity probe.
++ *
++ * Defined after the SVGA3D headers are pulled in by vmware_vga_3d.c, because
++ * the command id enumerations (SVGA_3D_CMD_*) are not visible from the top of
++ * this translation unit.
++ */
++#if LIMBO_VMVGA_DIAG
++static void vmsvga_probe_fifo_cmd(uint32_t cmd)
++{
++    vmsvga_probe.cmd_total++;
++    vmsvga_probe.last_cmd = cmd;
++
++    if (cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_MAX) {
++        if (cmd >= SVGA_3D_CMD_DX_DEFINE_CONTEXT) {
++            vmsvga_probe.cmd_dx++;
++        } else {
++            vmsvga_probe.cmd_3d++;
++        }
++    } else if (cmd < SVGA_CMD_MAX) {
++        vmsvga_probe.cmd_2d++;
++    } else {
++        vmsvga_probe.cmd_other++;
++    }
++}
++#else
++static void vmsvga_probe_fifo_cmd(uint32_t cmd)
++{
++    (void)cmd;
++}
++#endif
++
+ _Static_assert(sizeof(SVGAGBCursorHeader) == 32,
+                "SVGAGBCursorHeader wire size");
+ 
+@@ -6000,11 +6181,13 @@
+     }
+ 
+     len = vmsvga_fifo_length(s);
++    vmsvga_probe.fifo_runs++;
+     if (trace_flight) {
+         s->trace_now.fifo_runs++;
+     }
+ 
+     if (len < 1) {
++        vmsvga_probe.fifo_empty++;
+         if (trace_flight) {
+             s->trace_now.fifo_empty_runs++;
+         }
+@@ -6073,6 +6256,8 @@
+ 
+         fifo_start = s->fifo_stop;
+         cmd = vmsvga_fifo_read(s);
++        vmsvga_probe_fifo_cmd(cmd);
++        vmsvga_diag_cmd(cmd, 0);
+ 
+         if (trace_flight) {
+             bool is_3d = cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_MAX;
+@@ -6823,8 +7008,16 @@
+                 SizeOfSVGAFifoCmdUpdate -= 1;
+                 VMVGA_TRACE_LOCAL(VMVGA_TRACE_DRAW,
+                                    "UPDATE x=%u y=%u w=%u h=%u", x, y, w, h);
+-                if (!vmsvga_screen_update_from_legacy_gfb(s, x, y, w, h)) {
+-                    vmsvga_update_rect(s, x, y, w, h);
++                {
++                    bool legacy_path =
++                        vmsvga_screen_update_from_legacy_gfb(s, x, y, w, h);
++
++                    vmsvga_diag("UPDATE x=%u y=%u w=%u h=%u path=%s",
++                                x, y, w, h,
++                                legacy_path ? "legacy-gfb" : "vram-2d");
++                    if (!legacy_path) {
++                        vmsvga_update_rect(s, x, y, w, h);
++                    }
+                 }
+             }
+             VPRINT("SVGA_CMD_UPDATE command %u in SVGA command FIFO\n", cmd);
+@@ -7360,12 +7553,21 @@
+               extra_words = (uint32_t)screen_words - consumed_words;
+               vmsvga_fifo_skip(s, extra_words);
+               len -= (int32_t)total_words;
+-              if (!vmsvga_screen_define(s, id, flags, width, height, root_x, root_y,
+-                                        backing_present, backing_gmr_id,
+-                                        backing_offset, backing_pitch, clone_count,
+-                                        false)) {
+-                  VPRINT("SVGA_CMD_DEFINE_SCREEN rejected id=%u flags=0x%x size=%ux%u\n",
+-                         id, flags, width, height);
++              {
++                  bool defined =
++                      vmsvga_screen_define(s, id, flags, width, height,
++                                           root_x, root_y, backing_present,
++                                           backing_gmr_id, backing_offset,
++                                           backing_pitch, clone_count, false);
++
++                  vmsvga_diag("DEFINE-SCREEN id=%u %ux%u flags=0x%x "
++                              "backing=%u gmr=%u ok=%d",
++                              id, width, height, flags, backing_present,
++                              backing_gmr_id, defined);
++                  if (!defined) {
++                      VPRINT("SVGA_CMD_DEFINE_SCREEN rejected id=%u flags=0x%x size=%ux%u\n",
++                             id, flags, width, height);
++                  }
+               }
+               break;
+           }
+@@ -7436,8 +7638,17 @@
+               dest_rect.right = (int32_t)vmsvga_fifo_read(s);
+               dest_rect.bottom = (int32_t)vmsvga_fifo_read(s);
+               dest_screen_id = vmsvga_fifo_read(s);
+-              vmsvga_screen_blit_gmrfb_to_screen(s, &src_origin, &dest_rect,
+-                                                 dest_screen_id);
++              vmsvga_diag("BLIT-GMRFB->SCREEN src=%d,%d dst=%d,%d..%d,%d scr=%u",
++                          src_origin.x, src_origin.y, dest_rect.left,
++                          dest_rect.top, dest_rect.right, dest_rect.bottom,
++                          dest_screen_id);
++              {
++                  bool blitted G_GNUC_UNUSED =
++                      vmsvga_screen_blit_gmrfb_to_screen(
++                          s, &src_origin, &dest_rect, dest_screen_id);
++
++                  vmsvga_diag("BLIT-GMRFB->SCREEN ok=%d", blitted);
++              }
+               break;
+           }
+         case SVGA_CMD_BLIT_SCREEN_TO_GMRFB: {
+@@ -9737,6 +9948,14 @@
+ 
+     VPRINT("Unknown register %u with the value of %u\n", s->index, value);
+ 
++    if (vmsvga_probe_reg_write(s->index, value)) {
++        const char *reg_name G_GNUC_UNUSED =
++            vmsvga_probe_reg_name(s->index);
++
++        vmsvga_diag("REG %s=%u (0x%x)",
++                    reg_name != NULL ? reg_name : "?", value, value);
++    }
++
+     switch (s->index) {
+     case SVGA_REG_ID:
+         if (value == SVGA_ID_0 || value == SVGA_ID_1 || value == SVGA_ID_2) {
+@@ -10287,6 +10506,23 @@
+     struct vmsvga_state_s *s = opaque;
+     bool scan_dirty;
+ 
++    /* Heartbeat: the display refresh runs even when the guest submits nothing,
++     * so this line proves the log is alive and shows how much traffic there
++     * really was. */
++    vmsvga_probe_flush(s, "display", false);
++
++    /* Periodic scanout sample.  Reading back the storage the frontend is
++     * actually showing is the only way to tell "nothing is being presented"
++     * from "something is presented and it is black". */
++    {
++        static int64_t last_scanout_ms;
++
++        if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - last_scanout_ms >= 2000) {
++            last_scanout_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++            vmsvga_diag_scanout(s, "periodic");
++        }
++    }
++
+     if (s->enable && !s->screen_defined) {
+         vmsvga_try_commit_mode(s);
+     }
+@@ -11781,7 +12017,9 @@
+     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_IO, &s->io_bar);
+     vmsvga_init(DEVICE(dev), &s->chip, pci_address_space(dev),
+                 pci_address_space_io(dev));
+-    vmsvga3d_renderer_realize(&s->chip);
++    if (!vmsvga3d_renderer_realize(&s->chip, errp)) {
++        return;
++    }
+     vmsvga_vgpu_apply(&s->chip);
+     if (!vmport_register_svga_capability_provider(
+             vmsvga_vmport_get_capabilities, &s->chip)) {
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+--- a/include/hw/core/cpu.h	2026-10-29 03:57:39.000000000 +0800
++++ b/include/hw/core/cpu.h	2026-12-06 13:02:00.645149328 +0800
+@@ -508,6 +508,10 @@
+     unsigned singlestep_flags;
+     int64_t icount_budget;
+     int64_t icount_extra;
++    /* Guest instructions executed by this vCPU; maintained by generated
++       code when Limbo's frequency readout is enabled.  Only the owning
++       vCPU writes it, so MTTCG does not need atomics. */
++    uint64_t limbo_insn_count;
+     uint64_t random_seed;
+     sigjmp_buf jmp_env;
+ 
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/include/system/henge-engine.h b/include/system/henge-engine.h
+--- a/include/system/henge-engine.h	2026-12-07 16:25:09.451941642 +0800
++++ b/include/system/henge-engine.h	2026-11-29 13:13:46.474396210 +0800
+@@ -296,6 +296,13 @@
+  * stack out of RAM and name the caller of a spinning loop. */
+ uint64_t hv_engine_cpu_sp(const HvCpu *cpu);
+ 
++/* TEMPORARY bring-up: full guest state + the last 16 block entry pcs, printed
++ * from a thread that is not the vCPU (the kicker).  Remove with the rest of
++ * the diagnostics once the guest boots. */
++void hv_engine_dump_cpu(HvMachine *m, int index);
++uint64_t hv_engine_blocks(HvMachine *m);
++void hv_engine_set_log(HvMachine *m, int level);
++
+ /* How many interrupts this CPU has injected into the guest so far.
+  *
+  * This is the only sound moment to drop QEMU's CPU_INTERRUPT_HARD latch: the
+@@ -460,6 +467,11 @@
+  * fixes. */
+ uint64_t hv_engine_access_pc(const HvMachine *m);
+ 
++/* Live pc of one engine vCPU, or ~0ull if that index has none.  Read-only and
++ * lock-free: it exists so the accelerator can report where a vCPU sits once a
++ * second even when the guest commits no blocks at all.  See henge-engine.c. */
++uint64_t hv_engine_cpu_pc(const HvMachine *m, int cpu_index);
++
+ /* Interrupt chain trace bridge (engine/core/dispatch.c), for the QEMU-side
+  * seam probes.  Kinds are the HV_IT_* enum in engine/core/dispatch.h; only the
+  * two the accelerator emits are named here so this header stays engine-free. */
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/meson.build b/meson.build
+--- a/meson.build	2026-12-07 16:25:09.451941642 +0800
++++ b/meson.build	2026-11-29 08:39:55.395166418 +0800
+@@ -2495,6 +2495,14 @@
+                                        dependencies: numa))
+ endif
+ config_host_data.set('CONFIG_OPENGL', opengl.found())
++# Limbo's own display backend: EGL/GLES straight onto an Android Surface.
++# The cross file says system=linux for Android targets, so the platform is
++# detected by the NDK header instead of host_os.  Everywhere else this is
++# false and -display ldsp does not exist.
++have_ldsp = opengl.found() and cc.compiles(
++  '#include <android/native_window.h>\nint main(void) { return 0; }',
++  name: 'android native window')
++config_host_data.set('CONFIG_LDSP', have_ldsp)
+ config_host_data.set('CONFIG_PLUGIN', get_option('plugins'))
+ config_host_data.set('CONFIG_RBD', rbd.found())
+ config_host_data.set('CONFIG_RDMA', rdma.found())
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/qapi/ui.json b/qapi/ui.json
+--- a/qapi/ui.json	2026-10-29 03:57:39.000000000 +0800
++++ b/qapi/ui.json	2026-11-28 14:30:43.067292968 +0800
+@@ -1483,6 +1483,20 @@
+   'data'    : { '*grab-mod'   : 'HotKeyMod' } }
+ 
+ ##
++# @DisplayLDSP:
++#
++# Limbo display backend options.
++#
++# The window is not created by QEMU: the Android activity hands a
++# Surface to the backend through JNI, so there is nothing to configure
++# on the command line.
++#
++# Since: 11.1
++##
++{ 'struct'  : 'DisplayLDSP',
++  'data'    : { } }
++
++##
+ # @DisplayType:
+ #
+ # Display (user interface) type.
+@@ -1498,6 +1512,10 @@
+ #
+ # @sdl: The SDL user interface.
+ #
++# @ldsp: The Limbo display backend.  Android only: EGL + GLES onto a
++#     Surface owned by the Limbo activity, no SDL involved.
++#     (Since 11.1)
++#
+ # @egl-headless: No user interface, offload GL operations to a local
+ #     DRI device.  Graphical display need to be paired with VNC or
+ #     Spice.  (Since 3.1)
+@@ -1525,6 +1543,7 @@
+     { 'name': 'none' },
+     { 'name': 'gtk', 'if': 'CONFIG_GTK' },
+     { 'name': 'sdl', 'if': 'CONFIG_SDL' },
++    { 'name': 'ldsp', 'if': 'CONFIG_LDSP' },
+     { 'name': 'egl-headless', 'if': 'CONFIG_OPENGL' },
+     { 'name': 'curses', 'if': 'CONFIG_CURSES' },
+     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
+@@ -1567,7 +1586,8 @@
+       'egl-headless': { 'type': 'DisplayEGLHeadless',
+                         'if': 'CONFIG_OPENGL' },
+       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
+-      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' }
++      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
++      'ldsp': { 'type': 'DisplayLDSP', 'if': 'CONFIG_LDSP' }
+   }
+ }
+ 
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/ui/ldsp-display.c b/ui/ldsp-display.c
+--- a/ui/ldsp-display.c	1970-01-01 08:00:00.000000000 +0800
++++ b/ui/ldsp-display.c	2026-12-03 12:40:55.597123161 +0800
+@@ -0,0 +1,1187 @@
++/*
++ * Limbo display backend (QEMU "ldsp").
++ *
++ * Android's own display path: EGL + GLES onto a Surface that the Limbo
++ * activity owns.  SDL is not involved, there is no SDL window, no SDL event
++ * loop and no SDL renderer anywhere in this file.
++ *
++ * Why it exists
++ * -------------
++ * The SDL backend creates its window from native code, so the Java side has
++ * no control over it: the window is whatever size SDL picked, the GL context
++ * is GLES2 because that is what SDL asks for, and every input event takes a
++ * detour through SDL's event queue.  Here the Surface comes from a
++ * SurfaceView, we pick GLES3 when the driver has it, and input can later be
++ * injected straight into QEMU's input layer.
++ *
++ * How frames reach the screen
++ * ---------------------------
++ * No, we do not copy the whole framebuffer for every frame.  QEMU's console
++ * layer reports dirty rectangles (dpy_gfx_update with x/y/w/h) and
++ * ui/console-gl.c turns those into a partial glTexSubImage2D on the guest
++ * texture, with a persistent PBO hand-off for anything above 128 KB and a
++ * direct client-memory upload below that.  A full-surface copy happens only
++ * when the guest changes resolution, i.e. when the texture is recreated.
++ * The per-frame cost here is one glClear, one texture blit and one
++ * eglSwapBuffers; the guest texture itself is not touched unless the guest
++ * actually drew something.
++ *
++ * The window is handed over from Java through limbo_ldsp_set_window(), which
++ * the JNI layer reaches with dlsym().  That call happens on the Android UI
++ * thread while everything EGL happens on the thread that runs the QEMU main
++ * loop, so the handle is kept behind a mutex and swapped in from
++ * dpy_refresh(); EGL objects never cross threads.
++ *
++ * This file is part of Limbo, GPLv2.
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/module.h"
++#include "qemu/error-report.h"
++#include "qemu/thread.h"
++#include "qemu/main-loop.h"
++#include "ui/console.h"
++#include "ui/input.h"
++#include "ui/kbd-state.h"
++#include "ui/shader.h"
++#include "ui/ldsp-keymap.h"
++
++#include <epoxy/gl.h>
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++
++#include <android/native_window.h>
++
++#ifndef EGL_OPENGL_ES3_BIT
++#define EGL_OPENGL_ES3_BIT 0x00000040
++#endif
++#ifndef EGL_OPENGL_ES3_BIT_KHR
++#define EGL_OPENGL_ES3_BIT_KHR EGL_OPENGL_ES3_BIT
++#endif
++
++typedef struct LDSPState {
++    DisplayChangeListener dcl;
++
++    QemuGLShader *gls;
++    DisplaySurface *surface;
++    bool updates;
++
++    /*
++     * Keyboard state machine, exactly the one the SDL backend uses.  Feeding
++     * qemu_input_event_send_key_linux() directly loses modifier and lock
++     * state, and the guest then mishandles keys that depend on it (return,
++     * backspace, the keypad).  qkbd_state_key_event() is the upstream entry
++     * point, so ldsp ends up with the same behaviour as SDL down to the key.
++     */
++    QKbdState *kbd;
++
++    /* EGL, all of it owned by the QEMU thread */
++    EGLDisplay egl_dpy;
++    EGLContext egl_ctx;
++    EGLConfig  egl_cfg;
++    EGLSurface egl_surf;
++    bool egl_inited;
++    int gl_major;               /* 3 when we got a GLES3 context, else 2 */
++    int win_w, win_h;
++
++    /* Surface hand-over, written by the Android UI thread */
++    QemuMutex lock;
++    ANativeWindow *window;
++    uint32_t window_gen;
++    uint32_t applied_gen;
++
++    /*
++     * QEMU calls dpy_gfx_update() from the vCPU thread (whenever the guest
++     * device touched its framebuffer) but dpy_refresh() from the main loop
++     * thread.  Both have to make the same EGL context current, and EGL does
++     * not allow that concurrently, so every GL call is serialised with this
++     * mutex.
++     */
++    QemuMutex gl_lock;
++
++    /*
++     * Hardware cursor layer.
++     *
++     * SVGA publishes the pointer as an image plus a position; it is not part
++     * of the framebuffer.  Blitting it into the guest texture would dirty the
++     * scanout on every mouse move and force the guest to repaint the area the
++     * pointer just left.  Instead the cursor is kept here and drawn as one
++     * extra textured quad after the guest texture, which is what every other
++     * QEMU display backend does with dpy_cursor_define/dpy_mouse_set.
++     */
++    QEMUCursor *cursor;
++    int cursor_x, cursor_y;
++    bool cursor_on;
++    bool cursor_tex_dirty;
++    GLuint cursor_prog;
++    GLuint cursor_vbo;
++    /* The scanout blit keeps its vertex state in its own VAO.  Drawing the
++     * cursor into that VAO rewrote the blit's attribute pointers and then
++     * disabled its attribute arrays, which left every following frame with a
++     * degenerate triangle: the whole guest screen went black while the
++     * cursor (which re-enables its own arrays every frame) stayed visible.
++     * The cursor therefore owns a VAO of its own. */
++    GLuint cursor_vao;
++    GLuint cursor_tex;
++    GLint cursor_pos_loc;
++    GLint cursor_uv_loc;
++    GLint cursor_tex_loc;
++    int cursor_tex_w, cursor_tex_h;
++} LDSPState;
++
++static LDSPState *ldsp_state;
++
++/* Surface that arrived before the backend was initialised, see
++ * limbo_ldsp_set_window(). */
++static ANativeWindow *ldsp_pending_window;
++
++/* ---------------------------------------------------------------------- */
++/* EGL setup                                                              */
++
++static bool ldsp_egl_init(LDSPState *s)
++{
++    static const EGLint cfg_att_es3[] = {
++        EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
++        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
++        EGL_RED_SIZE,   8,
++        EGL_GREEN_SIZE, 8,
++        EGL_BLUE_SIZE,  8,
++        EGL_ALPHA_SIZE, 8,
++        EGL_NONE,
++    };
++    static const EGLint cfg_att_es2[] = {
++        EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
++        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++        EGL_RED_SIZE,   8,
++        EGL_GREEN_SIZE, 8,
++        EGL_BLUE_SIZE,  8,
++        EGL_ALPHA_SIZE, 8,
++        EGL_NONE,
++    };
++    static const EGLint ctx_att_es3[] = {
++        EGL_CONTEXT_CLIENT_VERSION, 3,
++        EGL_NONE,
++    };
++    static const EGLint ctx_att_es2[] = {
++        EGL_CONTEXT_CLIENT_VERSION, 2,
++        EGL_NONE,
++    };
++    EGLint major = 0, minor = 0, n = 0;
++
++    if (s->egl_inited) {
++        return true;
++    }
++
++    s->egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++    if (s->egl_dpy == EGL_NO_DISPLAY) {
++        error_report("ldsp: eglGetDisplay failed (0x%x)", eglGetError());
++        return false;
++    }
++    if (!eglInitialize(s->egl_dpy, &major, &minor)) {
++        error_report("ldsp: eglInitialize failed (0x%x)", eglGetError());
++        s->egl_dpy = EGL_NO_DISPLAY;
++        return false;
++    }
++    if (!eglBindAPI(EGL_OPENGL_ES_API)) {
++        error_report("ldsp: eglBindAPI(ES) failed (0x%x)", eglGetError());
++        return false;
++    }
++
++    /* GLES3 first: the whole point of not using SDL is getting a 3.x
++     * context.  Drivers that only advertise ES2 still work, they just
++     * render through the ES2 path. */
++    if (!eglChooseConfig(s->egl_dpy, cfg_att_es3, &s->egl_cfg, 1, &n) ||
++        n != 1) {
++        if (!eglChooseConfig(s->egl_dpy, cfg_att_es2, &s->egl_cfg, 1, &n) ||
++            n != 1) {
++            error_report("ldsp: no EGL window config (0x%x)", eglGetError());
++            return false;
++        }
++        s->egl_ctx = eglCreateContext(s->egl_dpy, s->egl_cfg,
++                                      EGL_NO_CONTEXT, ctx_att_es2);
++        s->gl_major = 2;
++    } else {
++        s->egl_ctx = eglCreateContext(s->egl_dpy, s->egl_cfg,
++                                      EGL_NO_CONTEXT, ctx_att_es3);
++        s->gl_major = 3;
++        if (s->egl_ctx == EGL_NO_CONTEXT) {
++            /* ES3 config, but the driver refuses a 3.x context. */
++            s->egl_ctx = eglCreateContext(s->egl_dpy, s->egl_cfg,
++                                          EGL_NO_CONTEXT, ctx_att_es2);
++            s->gl_major = 2;
++        }
++    }
++    if (s->egl_ctx == EGL_NO_CONTEXT) {
++        error_report("ldsp: eglCreateContext failed (0x%x)", eglGetError());
++        return false;
++    }
++
++    s->egl_inited = true;
++    info_report("ldsp: EGL %d.%d, GLES%d", major, minor, s->gl_major);
++    return true;
++}
++
++/* Drop the window surface and everything that lives in the GL context.
++ * The context has to be current while the GL objects are deleted, so the old
++ * surface is kept around until qemu_gl_fini_shader() is done with it. */
++static void ldsp_drop_surface(LDSPState *s)
++{
++    bool had_surface = (s->egl_surf != EGL_NO_SURFACE &&
++                        s->egl_dpy != EGL_NO_DISPLAY);
++
++    if (had_surface) {
++        eglMakeCurrent(s->egl_dpy, s->egl_surf, s->egl_surf, s->egl_ctx);
++    }
++    if (s->gls) {
++        qemu_gl_fini_shader(s->gls);
++        s->gls = NULL;
++    }
++    if (had_surface) {
++        eglMakeCurrent(s->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
++                       EGL_NO_CONTEXT);
++        eglDestroySurface(s->egl_dpy, s->egl_surf);
++        s->egl_surf = EGL_NO_SURFACE;
++    }
++    /* The guest texture itself belongs to the DisplaySurface and survives a
++     * window change: the EGL context is kept alive, only the window surface
++     * is recreated. */
++    s->win_w = 0;
++    s->win_h = 0;
++}
++
++/* ---------------------------------------------------------------------- */
++/* Surface hand-over                                                      */
++
++/*
++ * Called from the JNI layer (Android UI thread) whenever the SurfaceView
++ * gains, changes or loses its Surface.  Passing NULL means "the Surface is
++ * gone, stop drawing".  We take our own reference so the window cannot be
++ * freed from under the QEMU thread while it is being swapped in.
++ *
++ * The JNI side reaches this with dlsym(), which is why it is not static and
++ * has no header: liblimbo.so does not link against libqemu, it dlopen()s it.
++ */
++void limbo_ldsp_set_window(ANativeWindow *win);
++void limbo_ldsp_set_window(ANativeWindow *win)
++{
++    LDSPState *s = ldsp_state;
++    ANativeWindow *old;
++
++    if (win) {
++        ANativeWindow_acquire(win);
++    }
++
++    if (!s) {
++        /* The JNI layer hands the Surface over as soon as the activity is
++         * up, which can easily be before -display ldsp has been parsed.
++         * Park it here and let ldsp_display_init() pick it up. */
++        old = __atomic_exchange_n(&ldsp_pending_window, win,
++                                  __ATOMIC_ACQ_REL);
++        if (old) {
++            ANativeWindow_release(old);
++        }
++        return;
++    }
++
++    qemu_mutex_lock(&s->lock);
++    old = s->window;
++    s->window = win;
++    s->window_gen++;
++    qemu_mutex_unlock(&s->lock);
++
++    if (old) {
++        ANativeWindow_release(old);
++    }
++}
++
++/* ---------------------------------------------------------------------- */
++/* Rendering                                                              */
++
++/*
++ * Make the rendering context current on the calling thread, but only when it
++ * is not already current there.  dpy_gfx_update() runs once per dirty
++ * rectangle - several times per frame during scrolling - and a redundant
++ * eglMakeCurrent() costs tens of microseconds.
++ */
++static bool ldsp_make_current(LDSPState *s)
++{
++    if (!s->egl_surf || s->egl_dpy == EGL_NO_DISPLAY) {
++        return false;
++    }
++    if (eglGetCurrentContext() == s->egl_ctx &&
++        eglGetCurrentSurface(EGL_DRAW) == s->egl_surf) {
++        return true;
++    }
++    return eglMakeCurrent(s->egl_dpy, s->egl_surf, s->egl_surf,
++                          s->egl_ctx) != EGL_FALSE;
++}
++
++/* Pick up the window size the SurfaceView currently has.  The buffer
++ * geometry changes when the toolbar shows up, the device rotates or the app
++ * goes split-screen, and the ANativeWindow keeps the same generation through
++ * all of that, so the size cannot be cached at eglCreateWindowSurface() time
++ * without the picture ending up stretched into the old viewport. */
++static void ldsp_sync_window_size(LDSPState *s)
++{
++    ANativeWindow *win = NULL;
++    int w = 0, h = 0;
++
++    qemu_mutex_lock(&s->lock);
++    win = s->window;
++    if (win) {
++        ANativeWindow_acquire(win);
++    }
++    qemu_mutex_unlock(&s->lock);
++
++    if (!win) {
++        return;
++    }
++    w = ANativeWindow_getWidth(win);
++    h = ANativeWindow_getHeight(win);
++    ANativeWindow_release(win);
++
++    if (w > 0 && h > 0 && (w != s->win_w || h != s->win_h)) {
++        s->win_w = w;
++        s->win_h = h;
++        s->updates = true;
++    }
++}
++
++/* ---------------------------------------------------------------------- */
++/* Hardware cursor                                                        */
++
++/*
++ * The pointer is an RGBA sprite composited over the guest texture.  It is
++ * deliberately not written into the scanout surface: on a hardware cursor the
++ * guest only reports "image + position", so putting it in the framebuffer
++ * would make every mouse move dirty the guest's screen and leave trails that
++ * the guest has to repaint.
++ *
++ * GLSL ES 1.00 is used on purpose.  It compiles in both the ES3 context this
++ * backend prefers and the ES2 fallback, so there is no second code path when
++ * a driver refuses ES3.
++ */
++static const char ldsp_cursor_vert_src[] =
++    "attribute vec2 a_pos;\n"
++    "attribute vec2 a_uv;\n"
++    "varying vec2 v_uv;\n"
++    "void main(void) {\n"
++    "    v_uv = a_uv;\n"
++    "    gl_Position = vec4(a_pos, 0.0, 1.0);\n"
++    "}\n";
++
++static const char ldsp_cursor_frag_src[] =
++    "precision mediump float;\n"
++    "varying vec2 v_uv;\n"
++    "uniform sampler2D u_tex;\n"
++    "void main(void) {\n"
++    "    gl_FragColor = texture2D(u_tex, v_uv);\n"
++    "}\n";
++
++static GLuint ldsp_cursor_compile(GLenum type, const char *src)
++{
++    GLuint sh = glCreateShader(type);
++    GLint ok = 0;
++
++    if (sh == 0) {
++        return 0;
++    }
++    glShaderSource(sh, 1, &src, NULL);
++    glCompileShader(sh);
++    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char log[256] = "";
++        glGetShaderInfoLog(sh, sizeof(log) - 1, NULL, log);
++        error_report("ldsp: cursor %s shader failed: %s",
++                     type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
++        glDeleteShader(sh);
++        return 0;
++    }
++    return sh;
++}
++
++static bool ldsp_cursor_gl_ready(LDSPState *s)
++{
++    GLuint vert, frag, prog;
++    GLint ok = 0;
++
++    if (s->cursor_prog != 0) {
++        return true;
++    }
++
++    vert = ldsp_cursor_compile(GL_VERTEX_SHADER, ldsp_cursor_vert_src);
++    frag = ldsp_cursor_compile(GL_FRAGMENT_SHADER, ldsp_cursor_frag_src);
++    if (vert == 0 || frag == 0) {
++        if (vert) {
++            glDeleteShader(vert);
++        }
++        if (frag) {
++            glDeleteShader(frag);
++        }
++        return false;
++    }
++
++    prog = glCreateProgram();
++    glAttachShader(prog, vert);
++    glAttachShader(prog, frag);
++    glLinkProgram(prog);
++    glDeleteShader(vert);
++    glDeleteShader(frag);
++    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
++    if (!ok) {
++        char log[256] = "";
++        glGetProgramInfoLog(prog, sizeof(log) - 1, NULL, log);
++        error_report("ldsp: cursor program link failed: %s", log);
++        glDeleteProgram(prog);
++        return false;
++    }
++
++    s->cursor_prog = prog;
++    s->cursor_pos_loc = glGetAttribLocation(prog, "a_pos");
++    s->cursor_uv_loc = glGetAttribLocation(prog, "a_uv");
++    s->cursor_tex_loc = glGetUniformLocation(prog, "u_tex");
++    glGenBuffers(1, &s->cursor_vbo);
++    glGenVertexArrays(1, &s->cursor_vao);
++    return s->cursor_pos_loc >= 0 && s->cursor_uv_loc >= 0;
++}
++
++/* QEMUCursor stores 0xAARRGGBB; GLES wants RGBA byte order. */
++static void ldsp_cursor_upload(LDSPState *s)
++{
++    QEMUCursor *c = s->cursor;
++    uint8_t *rgba;
++    size_t i, n;
++
++    if (c == NULL || c->width == 0 || c->height == 0) {
++        s->cursor_tex_dirty = false;
++        return;
++    }
++
++    n = (size_t)c->width * c->height;
++    rgba = g_try_malloc(n * 4);
++    if (rgba == NULL) {
++        s->cursor_tex_dirty = false;
++        return;
++    }
++
++    for (i = 0; i < n; i++) {
++        uint32_t p = c->data[i];
++        rgba[i * 4 + 0] = (uint8_t)((p >> 16) & 0xff);
++        rgba[i * 4 + 1] = (uint8_t)((p >> 8) & 0xff);
++        rgba[i * 4 + 2] = (uint8_t)(p & 0xff);
++        rgba[i * 4 + 3] = (uint8_t)((p >> 24) & 0xff);
++    }
++
++    if (s->cursor_tex == 0) {
++        glGenTextures(1, &s->cursor_tex);
++    }
++    glBindTexture(GL_TEXTURE_2D, s->cursor_tex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++#ifdef GL_UNPACK_ROW_LENGTH_EXT
++    /* The scanout upload sets this; a stale row length would skew the sprite. */
++    glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
++#endif
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, c->width, c->height, 0,
++                 GL_RGBA, GL_UNSIGNED_BYTE, rgba);
++
++    g_free(rgba);
++    s->cursor_tex_w = c->width;
++    s->cursor_tex_h = c->height;
++    s->cursor_tex_dirty = false;
++}
++
++static void ldsp_draw_cursor(LDSPState *s)
++{
++    float x0, y0, x1, y1;
++    float v[16];
++    int gw, gh;
++
++    if (!s->cursor_on || s->cursor == NULL || s->surface == NULL ||
++        s->cursor->width == 0 || s->cursor->height == 0) {
++        return;
++    }
++    if (!ldsp_cursor_gl_ready(s)) {
++        return;
++    }
++    if (s->cursor_tex_dirty || s->cursor_tex == 0 ||
++        s->cursor_tex_w != s->cursor->width ||
++        s->cursor_tex_h != s->cursor->height) {
++        ldsp_cursor_upload(s);
++        if (s->cursor_tex == 0) {
++            return;
++        }
++    }
++
++    gw = surface_width(s->surface);
++    gh = surface_height(s->surface);
++    if (gw <= 0 || gh <= 0) {
++        return;
++    }
++
++    /* Guest pixels, hotspot top-left, then to the NDC rectangle the viewport
++     * maps onto the letterboxed guest area.  y is flipped because the guest
++     * origin is top-left and NDC's is centre-bottom. */
++    x0 = (float)(s->cursor_x - s->cursor->hot_x);
++    y0 = (float)(s->cursor_y - s->cursor->hot_y);
++    x1 = x0 + s->cursor->width;
++    y1 = y0 + s->cursor->height;
++
++    x0 = x0 * 2.0f / gw - 1.0f;
++    x1 = x1 * 2.0f / gw - 1.0f;
++    y0 = 1.0f - y0 * 2.0f / gh;
++    y1 = 1.0f - y1 * 2.0f / gh;
++
++    /* triangle strip: TL, TR, BL, BR */
++    v[0]  = x0; v[1]  = y0; v[2]  = 0.0f; v[3]  = 0.0f;
++    v[4]  = x1; v[5]  = y0; v[6]  = 1.0f; v[7]  = 0.0f;
++    v[8]  = x0; v[9]  = y1; v[10] = 0.0f; v[11] = 1.0f;
++    v[12] = x1; v[13] = y1; v[14] = 1.0f; v[15] = 1.0f;
++
++    glUseProgram(s->cursor_prog);
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, s->cursor_tex);
++    glUniform1i(s->cursor_tex_loc, 0);
++
++    /* Bind the cursor's own VAO: attribute state must never leak into the
++     * scanout blit's vertex array. */
++    if (s->cursor_vao == 0) {
++        glUseProgram(0);
++        return;
++    }
++    glBindVertexArray(s->cursor_vao);
++    glBindBuffer(GL_ARRAY_BUFFER, s->cursor_vbo);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STREAM_DRAW);
++    glEnableVertexAttribArray(s->cursor_pos_loc);
++    glVertexAttribPointer(s->cursor_pos_loc, 2, GL_FLOAT, GL_FALSE,
++                          4 * sizeof(GLfloat), (void *)0);
++    glEnableVertexAttribArray(s->cursor_uv_loc);
++    glVertexAttribPointer(s->cursor_uv_loc, 2, GL_FLOAT, GL_FALSE,
++                          4 * sizeof(GLfloat),
++                          (void *)(2 * sizeof(GLfloat)));
++
++    /* The SVGA alpha cursor is straight (non-premultiplied) ARGB. */
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    glDisable(GL_BLEND);
++
++    glDisableVertexAttribArray(s->cursor_pos_loc);
++    glDisableVertexAttribArray(s->cursor_uv_loc);
++    glBindBuffer(GL_ARRAY_BUFFER, 0);
++    glBindVertexArray(0);
++    glUseProgram(0);
++}
++
++static void ldsp_render(LDSPState *s)
++{
++    if (!s->egl_surf || !s->surface) {
++        return;
++    }
++    if (!ldsp_make_current(s)) {
++        return;
++    }
++
++    if (!s->gls) {
++        s->gls = qemu_gl_init_shader();
++        if (!s->gls) {
++            return;
++        }
++    }
++    if (!s->surface->texture && !surface_is_placeholder(s->surface)) {
++        surface_gl_create_texture(s->gls, s->surface);
++    }
++
++    /* Letterbox in black: the guest keeps its aspect ratio and whatever is
++     * left over is painted once with the clear, not by stretching the
++     * texture, which is what the SDL2-2D path used to get wrong. */
++    glViewport(0, 0, s->win_w, s->win_h);
++    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    /* Re-bind explicitly: the cursor pass leaves its own texture bound, and
++     * frames where the guest did not dirty anything skip the upload path
++     * that would otherwise bind the scanout texture. */
++    if (s->surface->texture) {
++        glBindTexture(GL_TEXTURE_2D, s->surface->texture);
++    }
++    surface_gl_setup_viewport(s->gls, s->surface, s->win_w, s->win_h);
++    qemu_gl_run_texture_blit(s->gls, false);
++
++    ldsp_draw_cursor(s);
++
++    eglSwapBuffers(s->egl_dpy, s->egl_surf);
++}
++
++/* Pick up a new ANativeWindow if Java handed one over since the last
++ * refresh.  Runs on the QEMU thread, so all EGL work stays here. */
++static void ldsp_apply_window(LDSPState *s)
++{
++    ANativeWindow *win = NULL;
++    uint32_t gen;
++
++    qemu_mutex_lock(&s->lock);
++    gen = s->window_gen;
++    win = s->window;
++    if (win) {
++        ANativeWindow_acquire(win);
++    }
++    qemu_mutex_unlock(&s->lock);
++
++    if (gen == s->applied_gen) {
++        if (win) {
++            ANativeWindow_release(win);
++        }
++        return;
++    }
++    s->applied_gen = gen;
++
++    ldsp_drop_surface(s);
++
++    if (win) {
++        if (ldsp_egl_init(s)) {
++            s->egl_surf = eglCreateWindowSurface(s->egl_dpy, s->egl_cfg,
++                                                 win, NULL);
++            if (s->egl_surf == EGL_NO_SURFACE) {
++                error_report("ldsp: eglCreateWindowSurface failed (0x%x)",
++                             eglGetError());
++            } else {
++                s->win_w = ANativeWindow_getWidth(win);
++                s->win_h = ANativeWindow_getHeight(win);
++                if (eglMakeCurrent(s->egl_dpy, s->egl_surf, s->egl_surf,
++                                   s->egl_ctx) != EGL_FALSE) {
++                    /* The refresh timer already paces the frames; asking
++                     * eglSwapBuffers to wait for vblank on top of that
++                     * would stall the QEMU main loop. */
++                    eglSwapInterval(s->egl_dpy, 0);
++                    eglMakeCurrent(s->egl_dpy, EGL_NO_SURFACE,
++                                   EGL_NO_SURFACE, EGL_NO_CONTEXT);
++                }
++            }
++        }
++        ANativeWindow_release(win);
++    }
++
++    /* A new surface means the old texture is gone. */
++    s->updates = true;
++}
++
++/* ---------------------------------------------------------------------- */
++/* DisplayChangeListener                                                  */
++
++static void ldsp_gfx_update(DisplayChangeListener *dcl,
++                            int x, int y, int w, int h)
++{
++    LDSPState *s = container_of(dcl, LDSPState, dcl);
++
++    if (!s->surface) {
++        return;
++    }
++
++    qemu_mutex_lock(&s->gl_lock);
++    if (!s->egl_surf || !s->gls || !s->surface->texture) {
++        /* No window yet: remember that something changed, the first frame
++         * after the Surface arrives will paint it. */
++        s->updates = true;
++        qemu_mutex_unlock(&s->gl_lock);
++        return;
++    }
++    if (!ldsp_make_current(s)) {
++        qemu_mutex_unlock(&s->gl_lock);
++        return;
++    }
++
++    /* Dirty rectangle only.  console-gl.c decides between a PBO hand-off
++     * and a plain glTexSubImage2D based on the size, both are partial. */
++    surface_gl_update_texture(s->gls, s->surface, x, y, w, h);
++    s->updates = true;
++    qemu_mutex_unlock(&s->gl_lock);
++}
++
++static void ldsp_gfx_switch(DisplayChangeListener *dcl,
++                            DisplaySurface *new_surface)
++{
++    LDSPState *s = container_of(dcl, LDSPState, dcl);
++
++    qemu_mutex_lock(&s->gl_lock);
++    if (s->egl_surf) {
++        ldsp_make_current(s);
++    }
++    if (s->gls) {
++        surface_gl_destroy_texture(s->gls, s->surface);
++    }
++    s->surface = new_surface;
++    if (s->egl_surf && s->gls && !surface_is_placeholder(new_surface)) {
++        surface_gl_create_texture(s->gls, s->surface);
++    }
++    s->updates = true;
++    qemu_mutex_unlock(&s->gl_lock);
++}
++
++/*
++ * SVGA cursor callbacks.  Both may arrive from the vCPU thread (cursor
++ * bypass updates are fetched from the FIFO), so they only take a reference
++ * and record state; the actual texture upload and draw happen in
++ * ldsp_render() on the thread that owns the EGL context.
++ */
++static void ldsp_cursor_define(DisplayChangeListener *dcl, QEMUCursor *cursor)
++{
++    LDSPState *s = container_of(dcl, LDSPState, dcl);
++
++    qemu_mutex_lock(&s->gl_lock);
++    if (s->cursor != cursor) {
++        cursor_unref(s->cursor);
++        s->cursor = cursor ? cursor_ref(cursor) : NULL;
++    }
++    s->cursor_tex_dirty = true;
++    s->updates = true;
++    qemu_mutex_unlock(&s->gl_lock);
++}
++
++static void ldsp_mouse_set(DisplayChangeListener *dcl, int x, int y, bool on)
++{
++    LDSPState *s = container_of(dcl, LDSPState, dcl);
++
++    qemu_mutex_lock(&s->gl_lock);
++    if (s->cursor_x != x || s->cursor_y != y || s->cursor_on != on) {
++        s->cursor_x = x;
++        s->cursor_y = y;
++        s->cursor_on = on;
++        s->updates = true;
++    }
++    qemu_mutex_unlock(&s->gl_lock);
++}
++
++static void ldsp_refresh(DisplayChangeListener *dcl)
++{
++    LDSPState *s = container_of(dcl, LDSPState, dcl);
++
++    ldsp_sync_window_size(s);
++    qemu_console_hw_update(dcl->con);
++
++    qemu_mutex_lock(&s->gl_lock);
++    ldsp_apply_window(s);
++    if (s->egl_surf && s->updates) {
++        s->updates = false;
++        ldsp_render(s);
++    }
++    qemu_mutex_unlock(&s->gl_lock);
++}
++
++static const DisplayChangeListenerOps ldsp_ops = {
++    .dpy_name          = "ldsp",
++    .dpy_gfx_update    = ldsp_gfx_update,
++    .dpy_gfx_switch    = ldsp_gfx_switch,
++    .dpy_refresh       = ldsp_refresh,
++    .dpy_mouse_set     = ldsp_mouse_set,
++    .dpy_cursor_define = ldsp_cursor_define,
++};
++
++/* ---------------------------------------------------------------------- */
++/* Input                                                                  */
++/*
++ * Events arrive on the Android UI thread, QEMU consumes them in its main
++ * loop, and the input layer keeps several global queues that are not thread
++ * safe.  Everything is therefore posted as a bottom half: it runs on the
++ * main loop thread, in submission order, which also matters for shifted
++ * characters (the guest has to see shift-down before the letter).
++ */
++
++enum {
++    LDSP_IN_KEY,        /* a = linux key code,  b = down                  */
++    LDSP_IN_BTN,        /* a = InputButton,     b = down                  */
++    LDSP_IN_ABS,        /* a = x, b = y,        c = guest w, d = guest h  */
++    LDSP_IN_REL,        /* a = dx, b = dy                                 */
++    LDSP_IN_WHEEL,      /* a = InputButton (wheel up/down/left/right)     */
++};
++
++typedef struct LDSPInput {
++    int kind;
++    int a, b, c, d;
++} LDSPInput;
++
++static void ldsp_input_run(void *opaque)
++{
++    LDSPInput *in = opaque;
++    LDSPState *s = ldsp_state;
++    QemuConsole *con;
++
++    if (!s) {
++        g_free(in);
++        return;
++    }
++    con = s->dcl.con;
++
++    switch (in->kind) {
++    case LDSP_IN_KEY:
++        qkbd_state_key_event(s->kbd, in->a, in->b != 0);
++        break;
++    case LDSP_IN_BTN:
++        qemu_input_queue_btn(con, in->a, in->b != 0);
++        qemu_input_event_sync();
++        break;
++    case LDSP_IN_ABS:
++        qemu_input_queue_abs(con, INPUT_AXIS_X, in->a, 0, in->c - 1);
++        qemu_input_queue_abs(con, INPUT_AXIS_Y, in->b, 0, in->d - 1);
++        qemu_input_event_sync();
++        break;
++    case LDSP_IN_REL:
++        qemu_input_queue_rel(con, INPUT_AXIS_X, in->a);
++        qemu_input_queue_rel(con, INPUT_AXIS_Y, in->b);
++        qemu_input_event_sync();
++        break;
++    case LDSP_IN_WHEEL:
++        qemu_input_queue_btn(con, in->a, true);
++        qemu_input_event_sync();
++        qemu_input_queue_btn(con, in->a, false);
++        qemu_input_event_sync();
++        break;
++    }
++    g_free(in);
++}
++
++static void ldsp_input_post(int kind, int a, int b, int c, int d)
++{
++    LDSPInput *in = g_new(LDSPInput, 1);
++
++    in->kind = kind;
++    in->a = a;
++    in->b = b;
++    in->c = c;
++    in->d = d;
++    aio_bh_schedule_oneshot(qemu_get_aio_context(), ldsp_input_run, in);
++}
++
++/*
++ * Window pixels -> guest pixels, through exactly the letterbox the renderer
++ * set up in surface_gl_setup_viewport().  Without this the pointer drifts
++ * further away from the cursor the more the picture is scaled.
++ */
++static bool ldsp_guest_point(LDSPState *s, int sx, int sy, int *gx, int *gy,
++                             int *out_gw, int *out_gh)
++{
++    int gw, gh, ww, wh, vx = 0, vy = 0, vw, vh, stripe;
++    float sw, sh;
++
++    qemu_mutex_lock(&s->gl_lock);
++    if (!s->surface) {
++        qemu_mutex_unlock(&s->gl_lock);
++        return false;
++    }
++    gw = surface_width(s->surface);
++    gh = surface_height(s->surface);
++    ww = s->win_w;
++    wh = s->win_h;
++    qemu_mutex_unlock(&s->gl_lock);
++
++    if (gw <= 0 || gh <= 0 || ww <= 0 || wh <= 0) {
++        return false;
++    }
++
++    sw = (float)ww / gw;
++    sh = (float)wh / gh;
++    vw = ww;
++    vh = wh;
++    if (sw < sh) {
++        stripe = wh - wh * sw / sh;
++        vy = stripe / 2;
++        vh = wh - stripe;
++    } else {
++        stripe = ww - ww * sh / sw;
++        vx = stripe / 2;
++        vw = ww - stripe;
++    }
++    if (vw <= 0 || vh <= 0) {
++        return false;
++    }
++
++    *gx = CLAMP((sx - vx) * gw / vw, 0, gw - 1);
++    *gy = CLAMP((sy - vy) * gh / vh, 0, gh - 1);
++    *out_gw = gw;
++    *out_gh = gh;
++    return true;
++}
++
++/* Same scale factor, applied to a movement delta instead of a position. */
++static void ldsp_guest_delta(LDSPState *s, int dx, int dy, int *gdx, int *gdy)
++{
++    int gw, gh, ww, wh;
++
++    qemu_mutex_lock(&s->gl_lock);
++    if (!s->surface) {
++        qemu_mutex_unlock(&s->gl_lock);
++        *gdx = dx;
++        *gdy = dy;
++        return;
++    }
++    gw = surface_width(s->surface);
++    gh = surface_height(s->surface);
++    ww = s->win_w;
++    wh = s->win_h;
++    qemu_mutex_unlock(&s->gl_lock);
++
++    if (gw <= 0 || gh <= 0 || ww <= 0 || wh <= 0) {
++        *gdx = dx;
++        *gdy = dy;
++        return;
++    }
++    *gdx = dx * gw / ww;
++    *gdy = dy * gh / wh;
++}
++
++#define LDSP_ACTION_DOWN   0
++#define LDSP_ACTION_UP     1
++#define LDSP_ACTION_MOVE   2
++#define LDSP_ACTION_HOVER  7
++#define LDSP_ACTION_SCROLL 8
++
++/* True once the ldsp backend is the one QEMU is actually driving.  The Java
++ * side asks this before routing an input event, so a stale preference can
++ * never send keys into a backend that is not running. */
++bool limbo_ldsp_active(void);
++bool limbo_ldsp_active(void)
++{
++    return ldsp_state != NULL;
++}
++
++/* Called from the JNI layer (Android UI thread).  android_keycode is a
++ * android.view.KeyEvent.KEYCODE_* value. */
++void limbo_ldsp_key(int android_keycode, int down);
++void limbo_ldsp_key(int android_keycode, int down)
++{
++    unsigned int usb, lnx;
++
++    if (!ldsp_state) {
++        return;
++    }
++    if (android_keycode < 0 ||
++        android_keycode >= (int)ARRAY_SIZE(ldsp_android_to_usb)) {
++        return;
++    }
++    usb = ldsp_android_to_usb[android_keycode];
++    if (usb == 0 || usb >= qemu_input_map_usb_to_linux_len) {
++        return;
++    }
++    lnx = qemu_input_map_usb_to_linux[usb];
++    if (lnx == 0) {
++        return;
++    }
++    ldsp_input_post(LDSP_IN_KEY, lnx, down != 0, 0, 0);
++}
++
++/* button/action/relative are the same values the SDL extension receives:
++ * 1/2/3 = left/middle/right, action 0/1/2/7/8 = down/up/move/hover/scroll. */
++void limbo_ldsp_mouse(int button, int action, int relative, int x, int y);
++void limbo_ldsp_mouse(int button, int action, int relative, int x, int y)
++{
++    LDSPState *s = ldsp_state;
++    InputButton btn;
++    int gx, gy, gdx, gdy, gw, gh;
++
++    if (!s) {
++        return;
++    }
++
++    switch (action) {
++    case LDSP_ACTION_DOWN:
++    case LDSP_ACTION_UP:
++        switch (button) {
++        case 1:  btn = INPUT_BUTTON_LEFT;   break;
++        case 2:  btn = INPUT_BUTTON_MIDDLE; break;
++        case 3:  btn = INPUT_BUTTON_RIGHT;  break;
++        case 8:  btn = INPUT_BUTTON_SIDE;   break;
++        case 16: btn = INPUT_BUTTON_EXTRA;  break;
++        default: return;
++        }
++        /* Press where the finger is: an absolute device would otherwise
++         * click wherever the guest cursor was left. */
++        if (!relative && ldsp_guest_point(s, x, y, &gx, &gy, &gw, &gh)) {
++            ldsp_input_post(LDSP_IN_ABS, gx, gy, gw, gh);
++        }
++        ldsp_input_post(LDSP_IN_BTN, btn, action == LDSP_ACTION_DOWN, 0, 0);
++        break;
++
++    case LDSP_ACTION_MOVE:
++    case LDSP_ACTION_HOVER:
++        if (relative) {
++            ldsp_guest_delta(s, x, y, &gdx, &gdy);
++            if (gdx || gdy) {
++                ldsp_input_post(LDSP_IN_REL, gdx, gdy, 0, 0);
++            }
++        } else if (ldsp_guest_point(s, x, y, &gx, &gy, &gw, &gh)) {
++            ldsp_input_post(LDSP_IN_ABS, gx, gy, gw, gh);
++        }
++        break;
++
++    case LDSP_ACTION_SCROLL:
++        if (y > 0) {
++            ldsp_input_post(LDSP_IN_WHEEL, INPUT_BUTTON_WHEEL_UP, 0, 0, 0);
++        } else if (y < 0) {
++            ldsp_input_post(LDSP_IN_WHEEL, INPUT_BUTTON_WHEEL_DOWN, 0, 0, 0);
++        }
++        if (x > 0) {
++            ldsp_input_post(LDSP_IN_WHEEL, INPUT_BUTTON_WHEEL_RIGHT, 0, 0, 0);
++        } else if (x < 0) {
++            ldsp_input_post(LDSP_IN_WHEEL, INPUT_BUTTON_WHEEL_LEFT, 0, 0, 0);
++        }
++        break;
++    }
++}
++
++/* ---------------------------------------------------------------------- */
++/* Backend registration                                                   */
++
++static void ldsp_display_init(DisplayState *ds, DisplayOptions *opts)
++{
++    LDSPState *s;
++    QemuConsole *con;
++
++    assert(opts->type == DISPLAY_TYPE_LDSP);
++
++    con = qemu_console_lookup_by_index(0);
++    if (!con) {
++        error_report("ldsp: no graphical console");
++        return;
++    }
++
++    s = g_new0(LDSPState, 1);
++    qemu_mutex_init(&s->lock);
++    qemu_mutex_init(&s->gl_lock);
++    s->egl_dpy = EGL_NO_DISPLAY;
++    s->egl_ctx = EGL_NO_CONTEXT;
++    s->egl_surf = EGL_NO_SURFACE;
++    s->updates = true;
++
++    s->dcl.ops = &ldsp_ops;
++    s->dcl.con = con;
++    s->kbd = qkbd_state_init(con);
++
++    /* A Surface handed over before we got here. */
++    s->window = __atomic_exchange_n(&ldsp_pending_window, NULL,
++                                    __ATOMIC_ACQ_REL);
++    s->window_gen = s->window ? 1 : 0;
++
++    ldsp_state = s;
++    qemu_console_register_listener(con, &s->dcl, &ldsp_ops);
++
++    /* Nothing is drawn until the activity hands over a Surface.  QEMU keeps
++     * running, the guest just has no output yet. */
++    info_report("ldsp: waiting for an Android Surface");
++}
++
++static void ldsp_cleanup(void)
++{
++    LDSPState *s = ldsp_state;
++    ANativeWindow *win;
++
++    if (!s) {
++        return;
++    }
++    ldsp_state = NULL;
++
++    /* Off the display state's listener list first: the list outlives this
++     * struct, and leaving a dangling entry there makes the next refresh walk
++     * freed memory.  That is exactly what used to happen on a guest shutdown
++     * (QEMU restarts the display), and it surfaced as an error dialog with
++     * the QEMU log. */
++    qemu_console_unregister_listener(&s->dcl);
++
++    if (s->kbd) {
++        /* Releases every key still held, so the guest does not keep a
++         * modifier latched after the activity is gone. */
++        qkbd_state_free(s->kbd);
++        s->kbd = NULL;
++    }
++
++    /* GL objects have to die while the context is still current, and the
++     * window surface has to stay alive until the last glDeleteProgram() has
++     * been issued.  Destroying the surface first - which is what this code
++     * used to do - leaves libepoxy with no dispatch table for the shader
++     * teardown, and on a guest shutdown that is a straight SIGSEGV inside
++     * qemu_gl_fini_shader().  Same order as ldsp_drop_surface() below. */
++    bool had_surface = (s->egl_surf != EGL_NO_SURFACE &&
++                        s->egl_dpy != EGL_NO_DISPLAY);
++
++    if (had_surface) {
++        eglMakeCurrent(s->egl_dpy, s->egl_surf, s->egl_surf, s->egl_ctx);
++    }
++    if (s->cursor_tex != 0) {
++        glDeleteTextures(1, &s->cursor_tex);
++        s->cursor_tex = 0;
++    }
++    if (s->cursor_vbo != 0) {
++        glDeleteBuffers(1, &s->cursor_vbo);
++        s->cursor_vbo = 0;
++    }
++    if (s->cursor_vao != 0) {
++        glDeleteVertexArrays(1, &s->cursor_vao);
++        s->cursor_vao = 0;
++    }
++    if (s->cursor_prog != 0) {
++        glDeleteProgram(s->cursor_prog);
++        s->cursor_prog = 0;
++    }
++    cursor_unref(s->cursor);
++    s->cursor = NULL;
++    if (s->gls) {
++        qemu_gl_fini_shader(s->gls);
++        s->gls = NULL;
++    }
++    if (had_surface) {
++        eglMakeCurrent(s->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
++                       EGL_NO_CONTEXT);
++        eglDestroySurface(s->egl_dpy, s->egl_surf);
++        s->egl_surf = EGL_NO_SURFACE;
++    }
++    if (s->egl_ctx != EGL_NO_CONTEXT) {
++        eglDestroyContext(s->egl_dpy, s->egl_ctx);
++        s->egl_ctx = EGL_NO_CONTEXT;
++    }
++    if (s->egl_dpy != EGL_NO_DISPLAY) {
++        eglTerminate(s->egl_dpy);
++        s->egl_dpy = EGL_NO_DISPLAY;
++    }
++
++    qemu_mutex_lock(&s->lock);
++    win = s->window;
++    s->window = NULL;
++    qemu_mutex_unlock(&s->lock);
++    if (win) {
++        ANativeWindow_release(win);
++    }
++
++    win = __atomic_exchange_n(&ldsp_pending_window, NULL, __ATOMIC_ACQ_REL);
++    if (win) {
++        ANativeWindow_release(win);
++    }
++
++    qemu_mutex_destroy(&s->gl_lock);
++    qemu_mutex_destroy(&s->lock);
++
++    /* Deliberately *not* g_free()d.  ldsp_state is cleared above, but the
++     * Android UI thread may already have loaded the old pointer in
++     * limbo_ldsp_set_window() and be one instruction away from locking
++     * s->lock.  A guest shutdown tears the SurfaceView down at the same
++     * moment cleanup runs here, so freeing turns that race into a
++     * use-after-free.  A few hundred bytes left behind for the lifetime of
++     * the process is the cheaper deal; QEMU exits right after this. */
++}
++
++static QemuDisplay qemu_display_ldsp = {
++    .type    = DISPLAY_TYPE_LDSP,
++    .init    = ldsp_display_init,
++    .cleanup = ldsp_cleanup,
++};
++
++static void register_ldsp(void)
++{
++    qemu_display_register(&qemu_display_ldsp);
++}
++
++type_init(register_ldsp);
++
++/* console-gl.c / shader.c live in the ui-opengl module. */
++module_dep("ui-opengl");
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/ui/ldsp-keymap.h b/ui/ldsp-keymap.h
+--- a/ui/ldsp-keymap.h	1970-01-01 08:00:00.000000000 +0800
++++ b/ui/ldsp-keymap.h	2026-11-28 16:18:34.004466438 +0800
+@@ -0,0 +1,38 @@
++/*
++ * Android KeyEvent key codes -> USB HID usage ids.
++ *
++ * Generated from SDL's Android_Keycodes[] table (src/video/android/
++ * SDL_androidkeyboard.c, SDL 2.32.10), which maps the same Android key codes
++ * to SDL scancodes.  SDL scancodes are USB HID usage ids, which is exactly
++ * what QEMU's qemu_input_map_usb_to_linux[] is indexed by, so the two tables
++ * chain together without any guesswork about Android/Linux key code offsets.
++ *
++ * Index: android.view.KeyEvent.KEYCODE_*.  Value 0 means "no mapping".
++ * Do not edit by hand - regenerate from SDL if the table ever changes.
++ */
++static const uint16_t ldsp_android_to_usb[] = {
++    0, 287, 288, 269, 270, 289, 290, 39, 30, 31, 32, 33,
++    34, 35, 36, 37, 38, 0, 0, 82, 81, 80, 79, 119,
++    128, 129, 102, 0, 156, 4, 5, 6, 7, 8, 9, 10,
++    11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
++    23, 24, 25, 26, 27, 28, 29, 54, 55, 226, 230, 225,
++    229, 43, 44, 0, 264, 265, 40, 42, 53, 45, 46, 47,
++    48, 49, 51, 52, 56, 0, 0, 0, 0, 0, 118, 0,
++    268, 261, 260, 258, 259, 285, 286, 127, 75, 78, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 41, 76, 224, 228, 57, 71, 227, 231, 0,
++    70, 72, 74, 77, 73, 271, 0, 0, 0, 281, 0, 58,
++    59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 0,
++    98, 89, 90, 91, 92, 93, 94, 95, 96, 97, 84, 85,
++    86, 87, 99, 133, 88, 103, 182, 183, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 274, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 266, 148, 0, 139, 138, 146,
++    137, 0, 0, 0, 275, 276, 0, 282, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 117, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 123, 124, 125,
++};
+diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/ui/meson.build b/ui/meson.build
+--- a/ui/meson.build	2026-10-29 03:57:40.000000000 +0800
++++ b/ui/meson.build	2026-11-28 14:31:04.605644771 +0800
+@@ -114,6 +114,16 @@
+   ui_modules += {'egl-headless' : egl_headless_ss}
+ endif
+ 
++# Limbo's own display backend.  EGL/GLES onto a Surface handed over by the
++# Android activity, SDL is not involved at all.  Android only.
++if have_ldsp
++  ldsp_ss = ss.source_set()
++  ldsp_ss.add(when: [opengl, pixman], if_true: files('ldsp-display.c'))
++  ldsp_ss.add(declare_dependency(
++    link_args: ['-lEGL', '-lGLESv2', '-landroid', '-llog']))
++  ui_modules += {'ldsp' : ldsp_ss}
++endif
++
+ dbus_display1 = files()
+ if dbus_display
+   dbus_ss = ss.source_set()

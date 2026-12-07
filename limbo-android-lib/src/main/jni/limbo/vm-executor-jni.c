@@ -57,6 +57,10 @@
 static int started = 0;
 void * handle = 0;
 
+/* Applied as soon as libqemu is loaded, before qemu_init() translates any
+   code; defined at the bottom of this file. */
+static void guest_freq_sync(void);
+
 /* ------------------------------------------------------------------------ *
  * QEMU output redirection.
  *
@@ -692,6 +696,10 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_start(
 		return (*env)->NewStringUTF(env, res_msg);
 	}
 
+	/* Apply the frequency readout switch now: the setting is only read when
+	   a block is translated, so it must be in place before qemu_init(). */
+	guest_freq_sync();
+
 	/* The activity hands the Surface over in surfaceCreated(), which runs
 	 * before the VM is started, so libqemu is still unmapped at that point
 	 * and limbo_display_apply() had nowhere to send it.  Replay it now. */
@@ -800,6 +808,126 @@ JNIEXPORT jstring JNICALL Java_com_max2idea_android_limbo_jni_VMExecutor_stop(
 	started = restart_int;
 
 	return (*env)->NewStringUTF(env, res_msg);
+}
+
+/* ------------------------------------------------------------------------ *
+ * Guest CPU frequency readout.
+ *
+ * libqemu keeps a per-vCPU instruction counter that the generated code
+ * bumps at the entry of every translation block (chained blocks included).
+ * limbo_cpu_freq_total() sums them; instructions per microsecond is
+ * numerically MHz, so the sample below needs no scaling.  Java divides by
+ * the core count for a per-core figure.
+ * ------------------------------------------------------------------------ */
+
+static uint64_t guest_freq_last_insns;
+static int64_t guest_freq_last_us;
+static int guest_freq_last_mhz;
+
+/* Requested switch state, and what the currently loaded QEMU library has
+   actually been told.  The activity sets the switch while it is being
+   created, but libqemu is only dlopen()ed when the VM itself starts, so a
+   request that arrives too early has to be replayed later. */
+static int guest_freq_wanted = -1;
+static void *guest_freq_applied_handle;
+static int guest_freq_applied_on = -1;
+
+static void guest_freq_sync(void) {
+    typedef void (*limbo_freq_set_t)(int);
+    limbo_freq_set_t set_fn;
+
+    if (handle == NULL || guest_freq_wanted < 0)
+        return;
+    if (handle == guest_freq_applied_handle
+            && guest_freq_wanted == guest_freq_applied_on)
+        return;
+
+    set_fn = (limbo_freq_set_t) dlsym(handle, "limbo_cpu_freq_set");
+    if (set_fn == NULL)
+        return;
+
+    set_fn(guest_freq_wanted);
+    guest_freq_applied_handle = handle;
+    guest_freq_applied_on = guest_freq_wanted;
+
+    /* A fresh library means a fresh VM: its counters start at zero, so the
+       sampling baseline has to be dropped as well. */
+    guest_freq_last_insns = 0;
+    guest_freq_last_us = 0;
+    guest_freq_last_mhz = 0;
+}
+
+/* Report the first few samples so a device log shows the counter growing
+   and the computed figure; on == -1 means the runtime has no accounting
+   (the 2.9.1 library is prebuilt and was never instrumented). */
+static void guest_freq_report(uint64_t total, int mhz) {
+    static int n;
+    int on = -1;
+    int *on_p;
+
+    if (n >= 8 || handle == NULL)
+        return;
+
+    on_p = (int *) dlsym(handle, "limbo_cpu_freq_on");
+    if (on_p != NULL)
+        on = *on_p;
+
+    fprintf(stderr, "limbo-freq: n=%d want=%d on=%d total=%llu mhz=%d\n",
+            n, guest_freq_wanted, on, (unsigned long long)total, mhz);
+    n++;
+}
+
+JNIEXPORT void JNICALL
+Java_com_max2idea_android_limbo_jni_VMExecutor_setGuestCpuFreqEnabled(
+        JNIEnv *env, jclass clazz, jboolean on) {
+    guest_freq_wanted = on ? 1 : 0;
+    guest_freq_applied_on = -1;
+    guest_freq_applied_handle = NULL;
+
+    guest_freq_last_insns = 0;
+    guest_freq_last_us = 0;
+    guest_freq_last_mhz = 0;
+
+    guest_freq_sync();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_max2idea_android_limbo_jni_VMExecutor_getGuestCpuMhz(
+        JNIEnv *env, jclass clazz) {
+    uint64_t total = 0;
+    struct timespec ts;
+    int64_t now_us;
+
+    /* The library handle only appears once the VM has been started, which
+       happens after the activity asked for the readout. */
+    guest_freq_sync();
+
+    if (handle == NULL)
+        return 0;
+
+    typedef uint64_t (*limbo_freq_total_t)(void);
+    limbo_freq_total_t total_fn =
+            (limbo_freq_total_t) dlsym(handle, "limbo_cpu_freq_total");
+
+    if (total_fn == NULL)
+        return 0;
+
+    total = total_fn();
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+
+    if (guest_freq_last_us != 0 && now_us > guest_freq_last_us
+            && total >= guest_freq_last_insns) {
+        uint64_t delta = total - guest_freq_last_insns;
+        guest_freq_last_mhz =
+                (int)(delta / (uint64_t)(now_us - guest_freq_last_us));
+    }
+    guest_freq_last_us = now_us;
+    guest_freq_last_insns = total;
+
+    guest_freq_report(total, guest_freq_last_mhz);
+    return guest_freq_last_mhz;
 }
 
 // JNI End

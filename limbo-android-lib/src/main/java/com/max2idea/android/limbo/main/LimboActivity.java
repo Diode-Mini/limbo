@@ -127,6 +127,7 @@ public class LimboActivity extends AppCompatActivity
     private static final int TOOLS = 14;
     private static final int IMPORT_BIOS_FILE = 15;
     private static final int QEMU_VERSION_MENU = 16;
+    private static final int SHOW_CPU_FREQ = 17;
 
     // disk mapping
     private static final Hashtable<FileType, DiskInfo> diskMapping = new Hashtable<>();
@@ -1519,6 +1520,9 @@ public class LimboActivity extends AppCompatActivity
         addOptionRow(app, SETTINGS, R.string.app_settings, false);
         addOptionRow(app, QEMU_VERSION_MENU, R.string.qemuVersion,
                 QemuVersions.current(), false);
+        addOptionRow(app, SHOW_CPU_FREQ, R.string.show_cpu_freq,
+                getString(LimboSettingsManager.getShowCpuFreq(this)
+                        ? R.string.on : R.string.off), false);
 
         LinearLayout info = addOptionGroup(content, R.string.options_group_info);
         addOptionRow(info, TOOLS, R.string.advancedTools, false);
@@ -1628,6 +1632,10 @@ public class LimboActivity extends AppCompatActivity
             showSettings();
         } else if (action == QEMU_VERSION_MENU) {
             promptQemuVersion();
+        } else if (action == SHOW_CPU_FREQ) {
+            LimboSettingsManager.setShowCpuFreq(this,
+                    !LimboSettingsManager.getShowCpuFreq(this));
+            refreshOptionsPage();
         } else if (action == TOOLS) {
             LimboActivityCommon.goToURL(this, Config.toolsLink);
         } else if (action == EXPORT) {

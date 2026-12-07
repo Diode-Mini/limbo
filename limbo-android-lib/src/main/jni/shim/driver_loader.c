@@ -386,6 +386,18 @@ typedef bool (*link_namespaces_fn)(android_namespace_t *namespace_from,
 
 #define ANDROID_NAMESPACE_TYPE_SHARED 2
 
+/*
+ * Directories a Vulkan HAL driver needs at load time.  A SHARED namespace
+ * inherits its parent's search paths, but the parent here is the app's
+ * classloader namespace, whose default path deliberately excludes the
+ * platform-private libraries (libcutils, libhardware, libnativewindow,
+ * libsync) that a HAL module links against.  Passing them as the namespace's
+ * own default path is what makes those NEEDED entries resolvable.
+ */
+static const char *const kPlatformSearchPath =
+    "/system/lib64:/system_ext/lib64:/product/lib64:"
+    "/vendor/lib64:/odm/lib64";
+
 static android_namespace_t *create_driver_namespace(const char *dir,
                                                     const char *name)
 {
@@ -395,16 +407,21 @@ static android_namespace_t *create_driver_namespace(const char *dir,
 
     create = (create_namespace_fn)dlsym(RTLD_DEFAULT, "android_create_namespace");
     link = (link_namespaces_fn)dlsym(RTLD_DEFAULT, "android_link_namespaces");
-    if (create == NULL)
+    if (create == NULL) {
+        LOGW("android_create_namespace is not exported by this linker");
         return NULL;
+    }
 
-    ns = create(name, dir, NULL, ANDROID_NAMESPACE_TYPE_SHARED, NULL, NULL);
+    ns = create(name, dir, kPlatformSearchPath, ANDROID_NAMESPACE_TYPE_SHARED,
+                NULL, NULL);
     if (ns != NULL && link != NULL) {
         link(ns, NULL,
              "libhardware.so:libcutils.so:libandroid.so:"
              "liblog.so:libnativewindow.so:libsync.so:"
              "libm.so:libz.so:libdl.so:libc.so");
     }
+    if (ns == NULL)
+        LOGW("android_create_namespace(%s) returned NULL", name);
     return ns;
 }
 
@@ -420,6 +437,7 @@ static android_namespace_t *create_driver_namespace(const char *dir,
 void *limbo_open_driver(const char *path, const char *tag)
 {
     char dir[4096];
+    char ns_error[256] = "";
     const char *slash;
     android_namespace_t *ns = NULL;
     android_dlextinfo info;
@@ -448,14 +466,16 @@ void *limbo_open_driver(const char *path, const char *tag)
         LOGW("dlopen(%s) failed: %s", path, why != NULL ? why : "dlopen failed");
     }
 
-    /* Pull in whatever the package links against. */
-    if (collect_needed(path, &deps) == 0) {
-        for (i = 0; i < deps.count; i++)
-            (void)ensure_library(deps.names[i], 0);
-    } else {
-        LOGW("could not read the ELF headers of %s", path);
-    }
-
+    /*
+     * The expected route for an AdrenoTools package: open it in a namespace
+     * that also searches the platform directories.  The driver's NEEDED
+     * entries are HAL-private libraries (libcutils, libhardware, ...), and
+     * the app's own classloader namespace cannot resolve them by name.
+     * Keeping this before the memfd preload matters: a memfd-loaded library
+     * is only visible to its own namespace, and loading the driver that way
+     * leaves its NEEDED list to be resolved by clns, which is exactly the
+     * lookup that fails.
+     */
     ns = create_driver_namespace(dir, tag);
     if (ns != NULL) {
         memset(&info, 0, sizeof(info));
@@ -466,7 +486,22 @@ void *limbo_open_driver(const char *path, const char *tag)
             LOGI("loaded driver with namespace: %s", path);
             return handle;
         }
-        LOGW("namespace dlopen failed: %s", dlerror());
+        {
+            const char *why = dlerror();
+
+            snprintf(ns_error, sizeof(ns_error), "%s",
+                     why != NULL ? why : "namespace dlopen failed");
+            LOGW("namespace dlopen failed: %s", ns_error);
+        }
+    }
+
+    /* Fallback: pull in whatever the package links against, then map the
+     * driver itself from a memfd. */
+    if (collect_needed(path, &deps) == 0) {
+        for (i = 0; i < deps.count; i++)
+            (void)ensure_library(deps.names[i], 0);
+    } else {
+        LOGW("could not read the ELF headers of %s", path);
     }
 
     handle = dlopen_memfd(path, tag, 0);
@@ -480,6 +515,8 @@ void *limbo_open_driver(const char *path, const char *tag)
 
         if (why != NULL)
             set_error("%s", why);
+        else if (ns_error[0] != '\0')
+            set_error("%s", ns_error);
         else if (g_last_dep[0] != '\0')
             set_error("依赖 %s 无法加载", g_last_dep);
         else

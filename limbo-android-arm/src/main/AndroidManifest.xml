@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    android:versionCode="60002"
-    android:versionName="6.0.2-arm">
+    android:versionCode="60003"
+    android:versionName="6.0.3-arm">
 
     <application
         tools:replace="android:label"

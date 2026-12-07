@@ -504,6 +504,7 @@
 
     <!-- Settings page -->
     <string name="app_settings">App settings</string>
+    <string name="show_cpu_freq">Guest CPU frequency</string>
     <string name="app_settings_summary">Animations, screen, files, VNC and QMP</string>
 
     <!-- About page -->
@@ -538,7 +539,11 @@
     <string name="driver_no_file_picker">没有可用的文件选择器</string>
     <string name="driver_no_browser">没有可用的浏览器</string>
     <string name="driver_unusable_title">无法使用该驱动</string>
-    <string name="driver_unusable_message">这个驱动缺少 vmvga 需要的 Vulkan 扩展，请选择 Mesa Turnip 或兼容的导入驱动。</string>
+    <string name="driver_unusable_message">驱动无法创建 Vulkan 实例或没有可用的物理设备，请选择其他驱动。</string>
+    <string name="driver_advisory_title">部分扩展未列出</string>
+    <string name="driver_advisory_message">探测没有列出以下项目：\n\n%1$s\n\n不同厂商对同一能力的扩展名不同，探测结果不一定准确。仍要使用这个驱动吗？如果游戏或桌面出现异常，可以在本页切回内置驱动。</string>
+    <string name="driver_advisory_use">仍然使用</string>
+    <string name="driver_imported_advisory">已导入并选中；探测未列出：%1$s</string>
     <string name="driver_unsupported_system">系统驱动缺少 vmvga 需要的 Vulkan 扩展</string>
     <string name="driver_imported_unusable">已导入，但检测不通过：%1$s</string>
     <string name="driver_system_fallback">系统驱动不满足 vmvga 要求，已切回内置驱动</string>

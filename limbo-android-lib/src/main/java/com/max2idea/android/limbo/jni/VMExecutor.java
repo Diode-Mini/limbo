@@ -175,6 +175,23 @@ public class VMExecutor extends MachineExecutor {
                                               int relative, int x, int y);
 
     /**
+     * 打开/关闭客户机指令吞吐统计。
+     *
+     * <p>关闭时 QEMU 的执行循环里只剩一个预测不跳转的分支，实测无影响；
+     * 打开后每个 vCPU 只累加自己的计数槽，不需要锁或原子操作。</p>
+     */
+    public static native void setGuestCpuFreqEnabled(boolean on);
+
+    /**
+     * 取上一次采样到客户机指令吞吐，单位 MIPS（百万条指令/秒，数值等于
+     * 指令数/微秒）。
+     *
+     * <p>返回的是所有 vCPU 的合计值，按核平均由 Java 层完成。第一次
+     * 调用只建立基线，返回 0。</p>
+     */
+    public static native int getGuestCpuMhz();
+
+    /**
      * Creates a disk image using QEMU's own block layer, i.e. the same code
      * path "qemu-img create" uses. Requires the QEMU shared object, which is
      * loaded on demand. Any size and any format compiled into this build can
