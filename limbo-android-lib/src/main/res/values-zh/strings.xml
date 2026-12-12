@@ -436,6 +436,7 @@
     <string name="tab_graphics">显卡</string>
     <string name="label_video_display">显示设备：</string>
     <string name="label_vga_memory">显存：</string>
+    <string name="label_vmvga_soft">软件渲染（很慢，兼容性最好）</string>
     <string name="label_microphone">麦克风：</string>
     <string name="microphone_permission_denied">没有麦克风权限，虚拟机将不提供麦克风。可稍后在系统设置里授权。</string>
     <string name="label_network">网络：</string>

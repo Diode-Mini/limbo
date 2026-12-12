@@ -54,16 +54,34 @@ public final class VmvgaOptions {
         return value == null || value.isEmpty() ? "auto" : value;
     }
 
+    /**
+     * True when this machine renders the 3D commands with the software
+     * Vulkan driver (lavapipe) instead of the GPU.
+     *
+     * <p>Stored as {@code soft=on} in the adapter value, next to the 3D
+     * switch, so the setting travels with the machine and needs no schema
+     * migration.  It only means anything while 3D is on.</p>
+     */
+    public static boolean isSoft(String vga) {
+        return "on".equalsIgnoreCase(param(vga, "soft"));
+    }
+
     public static String set3d(String vga, boolean on) {
         if (!isVmvga(vga))
             return vga;
-        return build(on, getVgpu(vga));
+        return build(on, isSoft(vga), getVgpu(vga));
     }
 
     public static String setVgpu(String vga, String vgpu) {
         if (!isVmvga(vga))
             return vga;
-        return build(is3dOn(vga), vgpu);
+        return build(is3dOn(vga), isSoft(vga), vgpu);
+    }
+
+    public static String setSoft(String vga, boolean soft) {
+        if (!isVmvga(vga))
+            return vga;
+        return build(is3dOn(vga), soft, getVgpu(vga));
     }
 
     public static int vgpuIndex(String vgpu) {
@@ -74,10 +92,12 @@ public final class VmvgaOptions {
         return 0;
     }
 
-    private static String build(boolean on3d, String vgpu) {
+    private static String build(boolean on3d, boolean soft, String vgpu) {
         StringBuilder value = new StringBuilder("vmvga");
         if (!on3d)
             value.append(",3d=off");
+        if (on3d && soft)
+            value.append(",soft=on");
         if (vgpu != null && !vgpu.isEmpty() && !vgpu.equals("auto"))
             value.append(",vgpu=").append(vgpu);
         return value.toString();

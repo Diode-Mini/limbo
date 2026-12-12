@@ -198,6 +198,8 @@ public class LimboActivity extends AppCompatActivity
     private LinearLayout mKvmLayout;
     private Spinner mVmvgaVgpu;
     private View mVmvgaVgpuRow;
+    private CheckBox mVmvgaSoft;
+    private View mVmvgaSoftRow;
     private Spinner mUsbController;
     private Spinner mKeyboard;
     private Spinner mKeyboardDevice;
@@ -1990,6 +1992,8 @@ public class LimboActivity extends AppCompatActivity
             mVgaMem.setEnabled(flag);
         if (mVmvgaVgpu != null)
             mVmvgaVgpu.setEnabled(flag);
+        if (mVmvgaSoft != null)
+            mVmvgaSoft.setEnabled(flag);
 
         //audio
         if (Config.enableSDLSound && getMachine() != null
@@ -2306,6 +2310,8 @@ public class LimboActivity extends AppCompatActivity
         mVgaMemRow = findViewById(R.id.vgameml);
         mVmvgaVgpu = findViewById(R.id.vmvgavgpuval);
         mVmvgaVgpuRow = findViewById(R.id.vmvgavgpul);
+        mVmvgaSoft = findViewById(R.id.vmvgasoftcheck);
+        mVmvgaSoftRow = findViewById(R.id.vmvgasoftl);
 
         //sound
         mSoundCard = findViewById(R.id.soundcfgval);
@@ -2804,6 +2810,7 @@ public class LimboActivity extends AppCompatActivity
         SpinnerAdapter.setDiskAdapterValue(mVGAConfig,
                 ArchDefinitions.vgaDisplayName(fixVGAValue(getMachine().getVga())));
         setupVgaMemory(fixVGAValue(getMachine().getVga()), getMachine().getVgaMemory());
+        setupVmvgaRows(fixVGAValue(getMachine().getVga()));
         SpinnerAdapter.setDiskAdapterValue(mSoundCard, getMachine().getSoundCard());
         mMicrophone.setChecked(getMachine().getMicrophone());
         SpinnerAdapter.setDiskAdapterValue(mUI, currentUiValue());
@@ -3409,6 +3416,23 @@ public class LimboActivity extends AppCompatActivity
 
         boolean vmvga3d = VmvgaOptions.isVmvga(vga) && VmvgaOptions.is3dOn(vga);
         mVmvgaVgpuRow.setVisibility(vmvga3d ? View.VISIBLE : View.GONE);
+        if (mVmvgaSoftRow != null)
+            mVmvgaSoftRow.setVisibility(vmvga3d ? View.VISIBLE : View.GONE);
+
+        if (mVmvgaSoft != null) {
+            mVmvgaSoft.setOnCheckedChangeListener(null);
+            mVmvgaSoft.setChecked(VmvgaOptions.isSoft(vga));
+            mVmvgaSoft.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    if (getMachine() == null)
+                        return;
+                    notifyFieldChange(MachineProperty.VGA,
+                            VmvgaOptions.setSoft(getMachine().getVga(), isChecked));
+                }
+            });
+        }
+
         if (!vmvga3d)
             return;
 

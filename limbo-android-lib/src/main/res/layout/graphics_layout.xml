@@ -147,5 +147,35 @@
                 android:singleLine="true"
                 android:textSize="15sp" />
         </LinearLayout>
+
+        <!-- Software rendering: DXVK talks to lavapipe instead of the GPU.
+             Works on phones whose Turnip is too old or whose vendor Vulkan
+             driver lacks the DXVK extensions; much slower, so it is opt-in
+             and lives only under the VMware SVGA 3D entry. -->
+        <LinearLayout
+            android:id="@+id/vmvgasoftl"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="10dp"
+            android:visibility="gone">
+
+            <CheckBox
+                android:id="@+id/vmvgasoftcheck"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="left|center_vertical"
+                android:gravity="left|center_vertical"
+                android:paddingRight="5dp" />
+
+            <TextView
+                android:id="@+id/vmvgasoftStr"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:text="@string/label_vmvga_soft"
+                android:textSize="15sp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

@@ -438,6 +438,7 @@
     <string name="label_vga_memory">Video Memory: </string>
     <string name="label_vmvga_3d">3D acceleration</string>
     <string name="label_vmvga_vgpu">Direct3D version</string>
+    <string name="label_vmvga_soft">Software rendering (slow, maximum compatibility)</string>
     <string name="enableKVM">KVM</string>
     <string name="kvmOverridesHenge">KVM is enabled; Henge will not run until KVM is turned off.</string>
     <string name="label_microphone">Microphone: </string>

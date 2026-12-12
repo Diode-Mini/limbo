@@ -1,0 +1,26 @@
+--- a/src/gallium/drivers/llvmpipe/lp_texture.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture.c
+@@ -69,6 +69,7 @@
+ #include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/ioctl.h>
++#include <sys/syscall.h>
+ #include <linux/udmabuf.h>
+ #include <util/os_file.h>
+ #endif
+@@ -1451,7 +1452,15 @@
+ 
+    size = align(size, alignment);
+ 
++#ifdef __ANDROID__
++   /* memfd_create only gained a bionic declaration in API 30; the syscall
++    * itself exists since API 30 as well, and this path needs /dev/udmabuf
++    * which Android does not expose, so it never runs there.  Keep the code
++    * buildable for minSdk 29. */
++   mem_fd = syscall(SYS_memfd_create, "lp_dma_buf", MFD_ALLOW_SEALING);
++#else
+    mem_fd = memfd_create("lp_dma_buf", MFD_ALLOW_SEALING);
++#endif
+    if (mem_fd < 0)
+       goto fail;
+ 

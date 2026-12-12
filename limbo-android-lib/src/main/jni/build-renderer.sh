@@ -5,7 +5,8 @@
 #   ./build-renderer.sh dxvk     libdxvk_d3d9.so, libdxvk_d3d11.so, libdxvk_dxgi.so
 #   ./build-renderer.sh mesa     libdrm.so + libvulkan_freedreno.so (Turnip)
 #   ./build-renderer.sh loader   libvulkan_limbo.so (bundled Khronos loader)
-#   ./build-renderer.sh all      everything above
+#   ./build-renderer.sh lavapipe libvulkan_lvp.so (software Vulkan, llvmpipe)
+#   ./build-renderer.sh all      dxvk + mesa + loader (not lavapipe)
 #
 # Requirements: NDK r28 (or NDK_ROOT), meson, ninja, cmake, patchelf, curl.
 # Upstream sources are fetched into downloads/src/ (git-ignored) and patched
@@ -32,12 +33,31 @@ DXVK_TAG=v3.2
 MESA_VERSION=26.2.5
 LIBDRM_VERSION=2.4.124
 VK_VERSION=1.4.321
+LLVM_VERSION=18.1.8
 
 DXVK_URL="https://github.com/doitsujin/dxvk/archive/refs/tags/v${DXVK_VERSION}.tar.gz"
 MESA_URL="https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
 LIBDRM_URL="https://dri.freedesktop.org/libdrm/libdrm-${LIBDRM_VERSION}.tar.xz"
 VK_HEADERS_URL="https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v${VK_VERSION}.tar.gz"
 VK_LOADER_URL="https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/v${VK_VERSION}.tar.gz"
+LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-${LLVM_VERSION}.src.tar.xz"
+
+# Modules of the top-level cmake/ directory.  The release tarball only ships
+# llvm/, so these are missing and CMake refuses to configure without them.
+LLVM_CMAKE_MODULES="
+CMakePolicy.cmake
+EnableLanguageNolink.cmake
+ExtendPath.cmake
+FindGRPC.cmake
+FindPrefixFromConfig.cmake
+GNUInstallPackageDir.cmake
+GetClangResourceDir.cmake
+HandleCompilerRT.cmake
+HandleOutOfTreeLLVM.cmake
+LLVMCheckCompilerLinkerFlag.cmake
+SetPlatformToolchainTools.cmake
+SortSubset.cmake
+"
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -49,7 +69,8 @@ Build the Vulkan / D3D translation stack that ships in the APK:
   ./build-renderer.sh dxvk     libdxvk_d3d9.so, libdxvk_d3d11.so, libdxvk_dxgi.so
   ./build-renderer.sh mesa     libdrm.so + libvulkan_freedreno.so (Turnip)
   ./build-renderer.sh loader   libvulkan_limbo.so (bundled Khronos loader)
-  ./build-renderer.sh all      everything above
+  ./build-renderer.sh lavapipe libvulkan_lvp.so (software Vulkan, llvmpipe)
+  ./build-renderer.sh all      dxvk + mesa + loader (not lavapipe)
 
 Requirements: NDK r28 (or NDK_ROOT), meson, ninja, cmake, patchelf, curl.
 Upstream sources are fetched into downloads/src/ (git-ignored) and patched
@@ -369,6 +390,214 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# LLVM + lavapipe (software Vulkan, the "software rendering" switch)
+#
+# lavapipe is Mesa's CPU Vulkan driver; it needs LLVM's code generator, so a
+# host-buildable copy of LLVM for AArch64 is built first.  The result is a
+# self-contained libvulkan_lvp.so: LLVM is linked statically so the APK does
+# not need to carry a 50 MB libLLVM.so.
+# ---------------------------------------------------------------------------
+
+write_cross_mesa_lvp() {
+    out=$1
+    pcdir=$2
+    llvm_config=$3
+    cat > "$out" <<EOF
+[binaries]
+c = '$CC'
+cpp = '$CXX'
+ar = '$TOOLCHAIN/bin/llvm-ar'
+strip = '$TOOLCHAIN/bin/llvm-strip'
+llvm-config = '$llvm_config'
+pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$pcdir', '/usr/bin/pkg-config']
+
+[properties]
+needs_exe_wrapper = true
+pkg_config_libdir = '$pcdir'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+EOF
+}
+
+# Mesa asks llvm-config for --version/--components/--cppflags/--shared-mode/
+# --libs/--libfiles.  The real llvm-config in the cross build is an arm64
+# binary, so it cannot answer on the build host; this script reads the CMake
+# export instead.
+write_llvm_config() {
+    out=$1
+    build=$2
+    src=$3
+    mkdir -p "$(dirname "$out")"
+    cat > "$out" <<'PYEOF'
+#!/usr/bin/python3
+import os
+import sys
+
+BUILD = "@BUILD@"
+SOURCE = "@SOURCE@"
+LIBDIR = os.path.join(BUILD, "lib")
+
+
+def archives():
+    return sorted(os.path.join(LIBDIR, name)
+                  for name in os.listdir(LIBDIR)
+                  if name.startswith("libLLVM") and name.endswith(".a"))
+
+
+def components():
+    names = {os.path.basename(path)[7:-2].lower() for path in archives()}
+    names.update({"engine", "native", "all-targets", "all", "llvm"})
+    return sorted(names)
+
+
+out = []
+want_libs = want_libfiles = want_components = want_flags = False
+static = False
+for arg in sys.argv[1:]:
+    if arg == "--version":
+        out.append("@VERSION@")
+    elif arg == "--prefix":
+        out.append(BUILD)
+    elif arg == "--includedir":
+        out.append(os.path.join(BUILD, "include"))
+    elif arg == "--libdir":
+        out.append(LIBDIR)
+    elif arg == "--has-rtti":
+        out.append("NO")
+    elif arg == "--shared-mode":
+        out.append("shared")
+    elif arg in ("--cppflags", "--cxxflags"):
+        want_flags = True
+    elif arg == "--ldflags":
+        out.append("-L" + LIBDIR)
+    elif arg == "--libs":
+        want_libs = True
+    elif arg == "--libfiles":
+        want_libfiles = True
+    elif arg == "--components":
+        want_components = True
+    elif arg == "--link-static":
+        static = True
+
+if want_components:
+    out.extend(components())
+if want_flags:
+    out.append("-I" + os.path.join(BUILD, "include"))
+    out.append("-I" + os.path.join(SOURCE, "include"))
+    out.extend(["-D__STDC_CONSTANT_MACROS", "-D__STDC_FORMAT_MACROS",
+                "-D__STDC_LIMIT_MACROS"])
+if want_libfiles or want_libs:
+    if static:
+        # Meson wraps the whole link line in --start-group already.
+        out.extend(archives())
+    else:
+        out.append("-L" + LIBDIR)
+        out.append("-lLLVM-18")
+
+print("\n".join(out))
+PYEOF
+    sed -i -e "s|@BUILD@|$build|" -e "s|@SOURCE@|$src|" \
+        -e "s|@VERSION@|$LLVM_VERSION|" "$out"
+    chmod +x "$out"
+}
+
+build_llvm() {
+    tree="$SRC/llvm-$LLVM_VERSION"
+    fetch "$LLVM_URL" "llvm-$LLVM_VERSION.src.tar.xz"
+    extract "llvm-$LLVM_VERSION.src.tar.xz" "$tree"
+
+    moddir="$tree/cmake/modules"
+    mkdir -p "$moddir"
+    for module in $LLVM_CMAKE_MODULES; do
+        [ -f "$moddir/$module" ] && continue
+        url=$(mirror_url "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$LLVM_VERSION/cmake/Modules/$module")
+        curl -fsSL -o "$moddir/$module" "$url" || \
+            die "could not download LLVM cmake module $module"
+    done
+
+    # The cross build needs a tablegen that runs on the build host.
+    tablegen=""
+    for candidate in llvm-tblgen llvm-tblgen-18 llvm-tblgen-19 llvm-tblgen-17; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            tablegen=$(command -v "$candidate")
+            break
+        fi
+    done
+    [ -n "$tablegen" ] || die "llvm-tblgen not found (install llvm-18 or newer)"
+
+    build="$tree/build-android"
+    if [ ! -f "$build/build.ninja" ]; then
+        rm -rf "$build"
+        say "configuring LLVM $LLVM_VERSION (AArch64 only, no tools)"
+        cmake -S "$tree" -B "$build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-"$API" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_TARGETS_TO_BUILD=AArch64 \
+            -DLLVM_ENABLE_PROJECTS= \
+            -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON \
+            -DLLVM_BUILD_TOOLS=OFF \
+            -DLLVM_ENABLE_RTTI=OFF -DLLVM_ENABLE_ASSERTIONS=OFF \
+            -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+            -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_ZLIB=OFF \
+            -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+            -DLLVM_TABLEGEN="$tablegen"
+    fi
+    say "building LLVM (this takes a while)"
+    ninja -C "$build" LLVM
+
+    ln -sf libLLVM.so "$build/lib/libLLVM-18.so"
+    write_llvm_config "$SRC/llvm-bin/llvm-config" "$build" "$tree"
+    say "LLVM done: $build/lib/libLLVM.so"
+}
+
+build_lavapipe() {
+    build_llvm
+
+    tree="$SRC/mesa-$MESA_VERSION"
+    if [ ! -d "$tree" ]; then
+        fetch "$MESA_URL" "mesa-$MESA_VERSION.tar.xz"
+        extract "mesa-$MESA_VERSION.tar.xz" "$tree"
+        apply_patch "$tree" "$PATCHES/mesa-26.2.5-turnip-android.patch"
+    fi
+    apply_patch "$tree" "$PATCHES/mesa-26.2.5-lavapipe-android.patch"
+
+    write_cross_mesa_lvp "$SRC/cross-mesa-lvp.txt" \
+        "$SRC/libdrm-install/lib/pkgconfig" "$SRC/llvm-bin/llvm-config"
+
+    build="$tree/build-android-lvp-static"
+    if [ ! -f "$build/build.ninja" ]; then
+        rm -rf "$build"
+        say "configuring Mesa $MESA_VERSION (lavapipe)"
+        ( cd "$tree" && PATH="$SRC/llvm-bin:$PATH" \
+            meson setup build-android-lvp-static \
+            --cross-file "$SRC/cross-mesa-lvp.txt" \
+            --buildtype release \
+            -Dcpp_rtti=false \
+            -Dplatforms=android -Dandroid-stub=true -Dplatform-sdk-version="$API" \
+            -Dvulkan-drivers=swrast -Dgallium-drivers= \
+            -Dllvm=enabled -Dshared-llvm=disabled \
+            -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+            -Dopengl=false -Dgbm=disabled \
+            -Dbuild-tests=false -Dvideo-codecs= -Dzstd=disabled -Dzlib=disabled \
+            -Dshader-cache=disabled -Dspirv-tools=disabled \
+            -Dandroid-strict=false )
+    fi
+    say "building Mesa lavapipe (LLVM is linked in, this takes a while)"
+    ninja -C "$build" src/gallium/targets/lavapipe/libvulkan_lvp.so
+
+    cp -L "$build/src/gallium/targets/lavapipe/libvulkan_lvp.so" \
+        "$OUT/libvulkan_lvp.so"
+    "$TOOLCHAIN/bin/llvm-strip" --strip-unneeded "$OUT/libvulkan_lvp.so"
+    say "lavapipe done: $OUT/libvulkan_lvp.so"
+}
+
+# ---------------------------------------------------------------------------
 # Vulkan-Headers + Vulkan-Loader
 # ---------------------------------------------------------------------------
 
@@ -417,16 +646,18 @@ build_loader() {
 # ---------------------------------------------------------------------------
 
 case "${1:-all}" in
-    dxvk)   build_dxvk ;;
-    mesa)   build_libdrm; build_mesa ;;
-    loader) build_loader ;;
-    all)    build_dxvk; build_libdrm; build_mesa; build_loader ;;
+    dxvk)     build_dxvk ;;
+    mesa)     build_libdrm; build_mesa ;;
+    loader)   build_loader ;;
+    lavapipe) build_libdrm; build_lavapipe ;;
+    all)      build_dxvk; build_libdrm; build_mesa; build_loader ;;
     -h|--help|help) usage ;;
-    *)      usage ;;
+    *)        usage ;;
 esac
 
 say ""
 say "outputs in $OUT:"
 ls -la "$OUT"/libdxvk_d3d9.so "$OUT"/libdxvk_d3d11.so \
     "$OUT"/libdxvk_dxgi.so "$OUT"/libvulkan_freedreno.so \
-    "$OUT"/libdrm.so "$OUT"/libvulkan_limbo.so 2>/dev/null || true
+    "$OUT"/libdrm.so "$OUT"/libvulkan_limbo.so \
+    "$OUT"/libvulkan_lvp.so 2>/dev/null || true

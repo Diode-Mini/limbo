@@ -157,8 +157,28 @@ public class ArchDefinitions {
             return true;
         if (hasVulkan(context))
             return true;
-        return com.max2idea.android.limbo.driver.DriverStore
-                .findSystemVulkanLibrary() != null;
+        if (com.max2idea.android.limbo.driver.DriverStore
+                .findSystemVulkanLibrary() != null)
+            return true;
+        // The software renderer ships its own Vulkan driver, so the 3D entry
+        // stays usable on phones with no Vulkan support at all.
+        return hasSoftwareVulkan(context);
+    }
+
+    /**
+     * True when the APK carries the lavapipe ICD.  It is the fallback that
+     * makes "VMware SVGA 3D" selectable on devices whose Turnip is too old or
+     * whose vendor driver lacks the extensions DXVK needs.
+     */
+    public static boolean hasSoftwareVulkan(Context context) {
+        try {
+            java.io.File library = new java.io.File(
+                    com.max2idea.android.limbo.files.FileUtils.getNativeLibDir(context),
+                    "libvulkan_lvp.so");
+            return library.isFile();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /**

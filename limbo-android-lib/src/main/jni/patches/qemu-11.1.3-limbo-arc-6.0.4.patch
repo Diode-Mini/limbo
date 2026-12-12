@@ -1,5 +1,5 @@
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/engine/core/dispatch.c b/accel/henge/engine/core/dispatch.c
---- a/accel/henge/engine/core/dispatch.c	2026-12-07 16:25:09.443941401 +0800
+--- a/accel/henge/engine/core/dispatch.c	2026-12-12 18:03:42.565318550 +0800
 +++ b/accel/henge/engine/core/dispatch.c	2026-12-06 13:13:53.330106624 +0800
 @@ -1,5 +1,11 @@
  #include "dispatch.h"
@@ -56,7 +56,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
                  static int n;
                  if (n++ < 30)
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/engine/core/exception.c b/accel/henge/engine/core/exception.c
---- a/accel/henge/engine/core/exception.c	2026-12-07 16:25:09.443941401 +0800
+--- a/accel/henge/engine/core/exception.c	2026-12-12 18:03:42.566318584 +0800
 +++ b/accel/henge/engine/core/exception.c	2026-12-05 23:49:47.338522386 +0800
 @@ -117,6 +117,75 @@
  void hv_raise_sync(HvCpu *cpu, uint32_t ec, uint32_t iss, uint64_t far, uint64_t pc) {
@@ -135,7 +135,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  }
  
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/engine/core/machine.c b/accel/henge/engine/core/machine.c
---- a/accel/henge/engine/core/machine.c	2026-12-07 16:25:09.443941401 +0800
+--- a/accel/henge/engine/core/machine.c	2026-12-12 18:03:42.566318584 +0800
 +++ b/accel/henge/engine/core/machine.c	2026-12-05 23:52:54.279894150 +0800
 @@ -56,6 +56,9 @@
         always has, so its behaviour must not change. A host that owns the ID
@@ -148,7 +148,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
      hv_knob[HV_K_TLBT] = getenv("HV_TLBT") ? atoi(getenv("HV_TLBT")) : 1; /* table-major unless asked: 9-20% faster in 5 of 6 paired rounds of the mix */
      hv_tlb_tmajor = hv_knob[HV_K_TLBT] != 0;
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/henge-accel.c b/accel/henge/henge-accel.c
---- a/accel/henge/henge-accel.c	2026-12-07 16:25:09.468942156 +0800
+--- a/accel/henge/henge-accel.c	2026-12-12 18:03:42.588319341 +0800
 +++ b/accel/henge/henge-accel.c	2026-11-29 13:13:53.677651082 +0800
 @@ -915,6 +915,14 @@
       */
@@ -166,7 +166,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
       * stats_interval: counting always on, printing off unless asked.
       *
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/henge-accel-ops.c b/accel/henge/henge-accel-ops.c
---- a/accel/henge/henge-accel-ops.c	2026-12-07 16:25:09.450941612 +0800
+--- a/accel/henge/henge-accel-ops.c	2026-12-12 18:03:42.572318791 +0800
 +++ b/accel/henge/henge-accel-ops.c	2026-11-29 13:07:13.397488024 +0800
 @@ -47,6 +47,15 @@
  #define HV_MAX_CPUS_SHIM 8
@@ -263,7 +263,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
                      static int n[HV_MAX_CPUS_SHIM];
                      if (cix < HV_MAX_CPUS_SHIM && n[cix]++ < 20)
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/accel/henge/henge-engine.c b/accel/henge/henge-engine.c
---- a/accel/henge/henge-engine.c	2026-12-07 16:25:09.451941642 +0800
+--- a/accel/henge/henge-engine.c	2026-12-12 18:03:42.573318825 +0800
 +++ b/accel/henge/henge-engine.c	2026-11-29 13:13:43.847303256 +0800
 @@ -659,6 +659,25 @@
      return m ? m->access_pc : 0;
@@ -554,7 +554,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
      /*
       * Manage can_do_io for the translation block: set to false before
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/include/vmware_vga_dxvk.h b/hw/display/include/vmware_vga_dxvk.h
---- a/hw/display/include/vmware_vga_dxvk.h	2026-12-07 16:25:09.489942790 +0800
+--- a/hw/display/include/vmware_vga_dxvk.h	2026-12-12 18:03:42.701323228 +0800
 +++ b/hw/display/include/vmware_vga_dxvk.h	2026-12-01 08:05:55.423732136 +0800
 @@ -105,6 +105,8 @@
  
@@ -566,7 +566,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  void vmsvga3d_dxvk_reset_guest_objects(VMSVGA3DDxvk *dxvk,
                                          bool reset_d3d11_state);
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_3d.c b/hw/display/vmware_vga_3d.c
---- a/hw/display/vmware_vga_3d.c	2026-12-07 16:25:09.479942488 +0800
+--- a/hw/display/vmware_vga_3d.c	2026-12-12 18:03:42.689322815 +0800
 +++ b/hw/display/vmware_vga_3d.c	2026-12-06 17:50:14.035600672 +0800
 @@ -44,6 +44,10 @@
  #include "system/address-spaces.h"
@@ -1648,7 +1648,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
          VPRINT("%s command %u in SVGA command FIFO\n", info->name, cmd);
          return true;
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_3d_state.c b/hw/display/vmware_vga_3d_state.c
---- a/hw/display/vmware_vga_3d_state.c	2026-12-07 16:25:09.479942488 +0800
+--- a/hw/display/vmware_vga_3d_state.c	2026-12-12 18:03:42.689322815 +0800
 +++ b/hw/display/vmware_vga_3d_state.c	2026-12-04 12:12:57.456179885 +0800
 @@ -1322,28 +1322,87 @@
  {
@@ -2352,7 +2352,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
 +
 +#endif /* LIMBO_VMVGA_DIAG */
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_dxvk.c b/hw/display/vmware_vga_dxvk.c
---- a/hw/display/vmware_vga_dxvk.c	2026-12-07 16:25:09.482942579 +0800
+--- a/hw/display/vmware_vga_dxvk.c	2026-12-12 18:03:42.692322918 +0800
 +++ b/hw/display/vmware_vga_dxvk.c	2026-12-06 16:45:18.025239119 +0800
 @@ -444,7 +444,13 @@
  #define VMSVGA3D_DXVK_CONFIG_FILE_ENV "DXVK_CONFIG_FILE"
@@ -2642,7 +2642,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  #else
      (void)dxvk;
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_dxvk_wsi.c b/hw/display/vmware_vga_dxvk_wsi.c
---- a/hw/display/vmware_vga_dxvk_wsi.c	2026-12-07 16:25:09.482942579 +0800
+--- a/hw/display/vmware_vga_dxvk_wsi.c	2026-12-12 18:03:42.692322918 +0800
 +++ b/hw/display/vmware_vga_dxvk_wsi.c	2026-12-04 12:10:12.332823246 +0800
 @@ -479,12 +479,16 @@
  
@@ -2735,7 +2735,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
              dlclose(vmsvga3d_dxvk_wsi_shim);
              vmsvga3d_dxvk_wsi_shim = NULL;
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_vgpu10.c b/hw/display/vmware_vga_vgpu10.c
---- a/hw/display/vmware_vga_vgpu10.c	2026-12-07 16:25:09.486942699 +0800
+--- a/hw/display/vmware_vga_vgpu10.c	2026-12-12 18:03:42.697323090 +0800
 +++ b/hw/display/vmware_vga_vgpu10.c	2026-12-01 21:30:36.832505314 +0800
 @@ -15331,6 +15331,53 @@
      return true;
@@ -2808,7 +2808,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  }
  
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_vgpu9.c b/hw/display/vmware_vga_vgpu9.c
---- a/hw/display/vmware_vga_vgpu9.c	2026-12-07 16:25:09.483942609 +0800
+--- a/hw/display/vmware_vga_vgpu9.c	2026-12-12 18:03:42.694322987 +0800
 +++ b/hw/display/vmware_vga_vgpu9.c	2026-12-03 20:19:14.130675076 +0800
 @@ -4196,6 +4196,11 @@
      success = true;
@@ -2837,9 +2837,23 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
                     : VMSVGA3D_D3D9_ACCEL_FAILED;
  }
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/hw/display/vmware_vga_vmvga.c b/hw/display/vmware_vga_vmvga.c
---- a/hw/display/vmware_vga_vmvga.c	2026-12-07 16:25:09.475942367 +0800
-+++ b/hw/display/vmware_vga_vmvga.c	2026-12-06 17:50:16.583584073 +0800
-@@ -727,6 +727,149 @@
+--- a/hw/display/vmware_vga_vmvga.c	2026-12-12 18:03:42.685322678 +0800
++++ b/hw/display/vmware_vga_vmvga.c	2026-12-12 13:58:21.607877769 +0800
+@@ -593,6 +593,13 @@
+     struct vmsvga3d_dxvk_s *dxvk;
+     bool debug;
+     bool enable_3d;
++    /*
++     * "soft=on" selects the software Vulkan driver (lavapipe).  The actual
++     * switch happens in the Android frontend, which points the ICD manifest
++     * at libvulkan_lvp.so before QEMU starts; this property only carries the
++     * choice so the guest-visible device does not reject the command line.
++     */
++    bool soft_rendering;
+     char *vgpu;
+     enum vmsvga_vgpu_generation_e vgpu_generation;
+     /* Guest-visible renderer capabilities are latched during realization. */
+@@ -727,6 +734,149 @@
      return trace_event_get_state_backends(TRACE_VMWARE_VALUE_WRITE);
  }
  
@@ -2989,7 +3003,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  static void vmsvga_trace_gmr2_clear(struct vmsvga_state_s *s);
  static void vmsvga3d_trace_vgpu9_frame_state(struct vmsvga_state_s *s,
                                                 const char *reason);
-@@ -4478,7 +4621,11 @@
+@@ -4478,7 +4628,11 @@
  
  static inline uint32_t vmsvga_qemu_rgb(uint8_t r, uint8_t g, uint8_t b)
  {
@@ -3002,7 +3016,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  }
  
  static inline uint32_t vmsvga_cursor_color(struct vmsvga_state_s *s,
-@@ -5309,9 +5456,43 @@
+@@ -5309,9 +5463,43 @@
      struct vmsvga_state_s *s, uint32_t dx_context, const void *commands,
      uint32_t size, uint32_t *error_offset);
  
@@ -3046,7 +3060,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  _Static_assert(sizeof(SVGAGBCursorHeader) == 32,
                 "SVGAGBCursorHeader wire size");
  
-@@ -6000,11 +6181,13 @@
+@@ -6000,11 +6188,13 @@
      }
  
      len = vmsvga_fifo_length(s);
@@ -3060,7 +3074,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
          if (trace_flight) {
              s->trace_now.fifo_empty_runs++;
          }
-@@ -6073,6 +6256,8 @@
+@@ -6073,6 +6263,8 @@
  
          fifo_start = s->fifo_stop;
          cmd = vmsvga_fifo_read(s);
@@ -3069,7 +3083,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
  
          if (trace_flight) {
              bool is_3d = cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_MAX;
-@@ -6823,8 +7008,16 @@
+@@ -6823,8 +7015,16 @@
                  SizeOfSVGAFifoCmdUpdate -= 1;
                  VMVGA_TRACE_LOCAL(VMVGA_TRACE_DRAW,
                                     "UPDATE x=%u y=%u w=%u h=%u", x, y, w, h);
@@ -3088,7 +3102,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
                  }
              }
              VPRINT("SVGA_CMD_UPDATE command %u in SVGA command FIFO\n", cmd);
-@@ -7360,12 +7553,21 @@
+@@ -7360,12 +7560,21 @@
                extra_words = (uint32_t)screen_words - consumed_words;
                vmsvga_fifo_skip(s, extra_words);
                len -= (int32_t)total_words;
@@ -3116,7 +3130,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
                }
                break;
            }
-@@ -7436,8 +7638,17 @@
+@@ -7436,8 +7645,17 @@
                dest_rect.right = (int32_t)vmsvga_fifo_read(s);
                dest_rect.bottom = (int32_t)vmsvga_fifo_read(s);
                dest_screen_id = vmsvga_fifo_read(s);
@@ -3136,7 +3150,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
                break;
            }
          case SVGA_CMD_BLIT_SCREEN_TO_GMRFB: {
-@@ -9737,6 +9948,14 @@
+@@ -9737,6 +9955,14 @@
  
      VPRINT("Unknown register %u with the value of %u\n", s->index, value);
  
@@ -3151,7 +3165,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
      switch (s->index) {
      case SVGA_REG_ID:
          if (value == SVGA_ID_0 || value == SVGA_ID_1 || value == SVGA_ID_2) {
-@@ -10287,6 +10506,23 @@
+@@ -10287,6 +10513,23 @@
      struct vmsvga_state_s *s = opaque;
      bool scan_dirty;
  
@@ -3175,7 +3189,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
      if (s->enable && !s->screen_defined) {
          vmsvga_try_commit_mode(s);
      }
-@@ -11781,7 +12017,9 @@
+@@ -11781,7 +12024,9 @@
      pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_IO, &s->io_bar);
      vmsvga_init(DEVICE(dev), &s->chip, pci_address_space(dev),
                  pci_address_space_io(dev));
@@ -3186,6 +3200,15 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
      vmsvga_vgpu_apply(&s->chip);
      if (!vmport_register_svga_capability_provider(
              vmsvga_vmport_get_capabilities, &s->chip)) {
+@@ -11869,6 +12114,8 @@
+                        chip.debug, false),
+       DEFINE_PROP_BOOL("3d", struct pci_vmsvga_state_s,
+                        chip.enable_3d, true),
++      DEFINE_PROP_BOOL("soft", struct pci_vmsvga_state_s,
++                       chip.soft_rendering, false),
+       DEFINE_PROP_STRING("vgpu", struct pci_vmsvga_state_s, chip.vgpu),
+       VMVGA_PROPERTY_END
+ };
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/include/hw/core/cpu.h b/include/hw/core/cpu.h
 --- a/include/hw/core/cpu.h	2026-10-29 03:57:39.000000000 +0800
 +++ b/include/hw/core/cpu.h	2026-12-06 13:02:00.645149328 +0800
@@ -3201,7 +3224,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
      sigjmp_buf jmp_env;
  
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/include/system/henge-engine.h b/include/system/henge-engine.h
---- a/include/system/henge-engine.h	2026-12-07 16:25:09.451941642 +0800
+--- a/include/system/henge-engine.h	2026-12-12 18:03:42.573318825 +0800
 +++ b/include/system/henge-engine.h	2026-11-29 13:13:46.474396210 +0800
 @@ -296,6 +296,13 @@
   * stack out of RAM and name the caller of a spinning loop. */
@@ -3230,7 +3253,7 @@ diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-na
   * seam probes.  Kinds are the HV_IT_* enum in engine/core/dispatch.h; only the
   * two the accelerator emits are named here so this header stays engine-free. */
 diff --color '--color=never' -ruN -x build -x build-arm -x build-img -x build-native -x GNUmakefile -x '*.orig' -x __pycache__ -x dtc -x scratch -x .wraplock -x '*.o' -x '*.a' -x X11IncludeHack a/meson.build b/meson.build
---- a/meson.build	2026-12-07 16:25:09.451941642 +0800
+--- a/meson.build	2026-12-12 18:03:42.573318825 +0800
 +++ b/meson.build	2026-11-29 08:39:55.395166418 +0800
 @@ -2495,6 +2495,14 @@
                                         dependencies: numa))

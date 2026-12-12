@@ -1,6 +1,6 @@
 Read README.developers in root directory for HOW-TO apply qemu patch
 
-qemu-11.1.3-limbo-arc-6.0.3.patch
+qemu-11.1.3-limbo-arc-6.0.4.patch
     Cumulative update applied after qemu-11.1.3-vmvga.patch. It carries
     everything that changed in the working tree since the two base patches
     were cut:
@@ -15,7 +15,11 @@ qemu-11.1.3-limbo-arc-6.0.3.patch
       - the VMVGA fixes made after the initial import, including the
         scanout handoff/vertex-declaration/divisor fixes and the removal
         of the silent 2D fallback: with 3d=on a DXVK startup failure now
-        fails the device realize instead of degrading to SVGA II.
+        fails the device realize instead of degrading to SVGA II;
+      - the "soft" device property of vmvga (soft=on).  It only carries
+        the choice the settings screen made; the switch itself happens in
+        the Android frontend, which points LIMBO_VULKAN_ICD at lavapipe
+        before QEMU starts.
 
     Keeping it separate means the large base patches stay stable and this
     one can be regenerated with diff -ruN between the patched tree and the
@@ -33,8 +37,34 @@ qemu-11.1.3-vmvga.patch
     vmware_vga_gmr.c, vmware_vga_vgpu9.c, vmware_vga_vgpu10.c,
     vmware_vga_vgpu11.c, hw/display/include/vmware_vga_3d.h.
 
+mesa-26.2.5-turnip-android.patch
+    Turnip (the open source Adreno Vulkan driver) ported to Android: kgsl
+    and msm kernel interfaces, no X11/Wayland, no libdrm winsys.
+
+mesa-26.2.5-lavapipe-android.patch
+    Makes llvmpipe build against Android API 29.  lp_texture.c calls
+    memfd_create(), which bionic only declares from API 30 on; the DMABUF
+    path it belongs to needs /dev/udmabuf, which Android does not expose,
+    so the call is replaced with the raw syscall and never runs anyway.
+    Without this the "software rendering" driver cannot be built.
+
+dxvk-3.2.0-android.patch
+    DXVK 3.2.0 for this container: the WSI is replaced by the renderer's
+    own headless implementation (no X11/Wayland/SDL window), and
+    Direct3DCreate9 catches dxvk::DxvkError so a failed adapter probe
+    returns NULL instead of calling std::terminate across the C ABI.
+
 vulkan-loader-1.4.321-android.patch
     Upstream refuses Android with FATAL_ERROR("Android build not supported").
     Replace that branch with a headless-only configuration: XCB, Xlib,
     Xlib-Xrandr, Wayland and DirectFB are forced off, leaving the WSI the
     vmvga renderer needs (VK_EXT_headless_surface).
+
+Building the software renderer
+    ./build-renderer.sh lavapipe
+
+    This builds LLVM 18.1.8 for arm64 first (AArch64 backend only, ~20-40
+    minutes on a 4-core machine), then Mesa's lavapipe against it.  LLVM is
+    linked into libvulkan_lvp.so statically, so the APK does not need a
+    separate libLLVM.so.  The result is ~46 MB, which is why the file is
+    built on demand and not part of "all".

@@ -222,10 +222,10 @@ fetch_1113() {
     # backend, the guest instruction throughput counters (MIPS subtitle) and
     # the VMVGA fixes made since the device was first imported.  Applied last
     # so it always sees the same tree the working sources were diffed against.
-    say "applying patches/qemu-11.1.3-limbo-arc-6.0.3.patch"
+    say "applying patches/qemu-11.1.3-limbo-arc-6.0.4.patch"
     ( cd "$SRC_1113" && patch -p1 --no-backup-if-mismatch \
-        < "$PATCHES/qemu-11.1.3-limbo-arc-6.0.3.patch" ) || \
-        die "limbo-arc 6.0.3 patch failed"
+        < "$PATCHES/qemu-11.1.3-limbo-arc-6.0.4.patch" ) || \
+        die "limbo-arc 6.0.4 patch failed"
 }
 
 build_1113() {

@@ -29,6 +29,7 @@ import android.view.Surface;
 import com.limbo.emu.lib.R;
 import com.max2idea.android.limbo.files.FileUtils;
 import com.max2idea.android.limbo.machine.ArchDefinitions;
+import com.max2idea.android.limbo.machine.Machine;
 import com.max2idea.android.limbo.machine.MachineAction;
 import com.max2idea.android.limbo.machine.MachineController;
 import com.max2idea.android.limbo.machine.MachineExecutor;
@@ -1813,6 +1814,21 @@ public class VMExecutor extends MachineExecutor {
      * LIMBO_VULKAN_DRIVER. DriverStore owns the selection.</p>
      */
     private void prepareVulkanIcd() {
+        Machine machine = getMachine();
+        String vga = machine != null ? machine.getVga() : null;
+
+        /*
+         * The "software rendering" switch of the VMware SVGA adapter points
+         * the loader at lavapipe and ignores the GPU entirely.  It has to be
+         * decided here, before QEMU starts, because the runtime reads
+         * LIMBO_VULKAN_ICD once when the device is realised.
+         */
+        if (com.max2idea.android.limbo.machine.VmvgaOptions.isSoft(vga)
+                && com.max2idea.android.limbo.driver.DriverStore
+                        .prepareSoftwareVulkan(LimboApplication.getInstance())) {
+            return;
+        }
+
         com.max2idea.android.limbo.driver.DriverStore.prepareVulkan(
                 LimboApplication.getInstance());
     }

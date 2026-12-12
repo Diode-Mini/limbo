@@ -575,6 +575,52 @@ public final class DriverStore {
         }
     }
 
+    /**
+     * Points the bundled Vulkan loader at the software driver shipped in the
+     * APK (Mesa lavapipe, the Vulkan front end of llvmpipe).
+     *
+     * <p>This is the "software rendering" switch of the VMware SVGA 3D
+     * adapter.  It ignores the GPU completely: the ICD is always the copy of
+     * lavapipe in the native library directory, so it works on phones whose
+     * Turnip build is too old, whose vendor driver lacks
+     * {@code VK_EXT_headless_surface}, or which have no usable Vulkan driver
+     * at all.  The guest still sees the same SVGA II device; only the host
+     * side of DXVK changes.</p>
+     *
+     * @return true when the manifest was written; false when the library is
+     *         missing (then the caller falls back to the normal selection).
+     */
+    public static boolean prepareSoftwareVulkan(Context context) {
+        File library = new File(FileUtils.getNativeLibDir(context),
+                "libvulkan_lvp.so");
+        if (!library.isFile()) {
+            Log.w(TAG, "software Vulkan requested, but libvulkan_lvp.so is missing");
+            return false;
+        }
+
+        File manifest = new File(new File(context.getCacheDir(), "limbo"),
+                "vulkan_icd.json");
+        try {
+            JSONObject icd = new JSONObject();
+            icd.put("file_format_version", "1.0.0");
+            JSONObject entry = new JSONObject();
+            entry.put("library_path", library.getAbsolutePath());
+            entry.put("api_version", "1.4.0");
+            icd.put("ICD", entry);
+
+            writeAll(manifest, icd.toString(2));
+            android.system.Os.setenv("LIMBO_VULKAN_ICD",
+                    manifest.getAbsolutePath(), true);
+            android.system.Os.unsetenv("LIMBO_VULKAN_DRIVER");
+            Log.i(TAG, "Vulkan ICD -> " + library.getAbsolutePath()
+                    + " (software, lavapipe)");
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "could not prepare the software Vulkan driver: " + t);
+            return false;
+        }
+    }
+
     private static String normalizeApiVersion(String version) {
         if (version == null)
             return "1.4.0";
