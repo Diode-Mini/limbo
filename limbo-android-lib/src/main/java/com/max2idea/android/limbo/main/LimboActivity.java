@@ -198,8 +198,6 @@ public class LimboActivity extends AppCompatActivity
     private LinearLayout mKvmLayout;
     private Spinner mVmvgaVgpu;
     private View mVmvgaVgpuRow;
-    private CheckBox mVmvgaSoft;
-    private View mVmvgaSoftRow;
     private Spinner mUsbController;
     private Spinner mKeyboard;
     private Spinner mKeyboardDevice;
@@ -572,11 +570,17 @@ public class LimboActivity extends AppCompatActivity
                 // The list shows names like "ATI Rage 128 Pro"; the database
                 // keeps the value QEMU understands.
                 String vgacfg;
-                if ("VMware SVGA 3D".equals(label)
+                if ("VMware SVGA 3D (Software)".equals(label)
                         && VmvgaOptions.isVmvga(getMachine().getVga())) {
-                    // Keep the Direct3D level the user already picked; the
-                    // list entry itself only means "3D on".
-                    vgacfg = VmvgaOptions.set3d(getMachine().getVga(), true);
+                    // Switch the existing 3D adapter over to lavapipe and
+                    // keep the Direct3D level the user already picked.
+                    vgacfg = VmvgaOptions.setSoft(
+                            VmvgaOptions.set3d(getMachine().getVga(), true), true);
+                } else if ("VMware SVGA 3D".equals(label)
+                        && VmvgaOptions.isVmvga(getMachine().getVga())) {
+                    // Keep the Direct3D level, drop the software renderer.
+                    vgacfg = VmvgaOptions.setSoft(
+                            VmvgaOptions.set3d(getMachine().getVga(), true), false);
                 } else {
                     vgacfg = ArchDefinitions.vgaValueOfDisplay(label);
                 }
@@ -1992,8 +1996,6 @@ public class LimboActivity extends AppCompatActivity
             mVgaMem.setEnabled(flag);
         if (mVmvgaVgpu != null)
             mVmvgaVgpu.setEnabled(flag);
-        if (mVmvgaSoft != null)
-            mVmvgaSoft.setEnabled(flag);
 
         //audio
         if (Config.enableSDLSound && getMachine() != null
@@ -2310,8 +2312,6 @@ public class LimboActivity extends AppCompatActivity
         mVgaMemRow = findViewById(R.id.vgameml);
         mVmvgaVgpu = findViewById(R.id.vmvgavgpuval);
         mVmvgaVgpuRow = findViewById(R.id.vmvgavgpul);
-        mVmvgaSoft = findViewById(R.id.vmvgasoftcheck);
-        mVmvgaSoftRow = findViewById(R.id.vmvgasoftl);
 
         //sound
         mSoundCard = findViewById(R.id.soundcfgval);
@@ -3416,22 +3416,6 @@ public class LimboActivity extends AppCompatActivity
 
         boolean vmvga3d = VmvgaOptions.isVmvga(vga) && VmvgaOptions.is3dOn(vga);
         mVmvgaVgpuRow.setVisibility(vmvga3d ? View.VISIBLE : View.GONE);
-        if (mVmvgaSoftRow != null)
-            mVmvgaSoftRow.setVisibility(vmvga3d ? View.VISIBLE : View.GONE);
-
-        if (mVmvgaSoft != null) {
-            mVmvgaSoft.setOnCheckedChangeListener(null);
-            mVmvgaSoft.setChecked(VmvgaOptions.isSoft(vga));
-            mVmvgaSoft.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-                @Override
-                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                    if (getMachine() == null)
-                        return;
-                    notifyFieldChange(MachineProperty.VGA,
-                            VmvgaOptions.setSoft(getMachine().getVga(), isChecked));
-                }
-            });
-        }
 
         if (!vmvga3d)
             return;

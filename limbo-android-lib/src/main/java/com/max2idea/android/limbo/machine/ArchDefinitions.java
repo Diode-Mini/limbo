@@ -125,6 +125,7 @@ public class ArchDefinitions {
             {"nvidia-quadro2", "NVIDIA Quadro2 Pro"},
             {"vmvga,3d=off", "VMware SVGA II"},
             {"vmvga", "VMware SVGA 3D"},
+            {"vmvga,soft=on", "VMware SVGA 3D (Software)"},
             {"VGA", "Standard VGA (PCI)"},
     };
 
@@ -230,6 +231,10 @@ public class ArchDefinitions {
     public static String vgaDisplayName(String value) {
         if (value == null)
             return "";
+        // The software renderer is a separate adapter entry: same 3D device,
+        // but DXVK talks to lavapipe instead of the GPU.
+        if (VmvgaOptions.isVmvga(value) && VmvgaOptions.isSoft(value))
+            return "VMware SVGA 3D (Software)";
         // vmvga keeps its 3D/DX options as device properties, so every 3D
         // variant ("vmvga", "vmvga,vgpu=11", ...) shares one list entry.
         if (value.startsWith("vmvga,") && !value.equals("vmvga,3d=off"))
@@ -408,6 +413,11 @@ public class ArchDefinitions {
                 vgaValues.add("vmvga,3d=off");
                 if (isVmvgaAvailable(context)) {
                     vgaValues.add("vmvga");
+                    // Same 3D device with DXVK switched to lavapipe. Offered
+                    // as its own adapter entry so the choice is visible
+                    // before starting the VM, not hidden behind a check box.
+                    if (hasSoftwareVulkan(context))
+                        vgaValues.add("vmvga,soft=on");
                 }
                 vgaValues.add("virtio-gpu-pci");
                 vgaValues.add("virtio-vga");
