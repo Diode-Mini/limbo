@@ -26,13 +26,59 @@
  
 --- a/src/gallium/frontends/lavapipe/lvp_device.c
 +++ b/src/gallium/frontends/lavapipe/lvp_device.c
-@@ -61,5 +61,6 @@
+@@ -58,7 +58,8 @@
+ #include "vk_android.h"
+ #endif
+ 
 -#if defined(VK_USE_PLATFORM_WAYLAND_KHR) || \
 +#if defined(__ANDROID__) || \
 +    defined(VK_USE_PLATFORM_WAYLAND_KHR) || \
      defined(VK_USE_PLATFORM_WIN32_KHR) || \
      defined(VK_USE_PLATFORM_XCB_KHR) || \
      defined(VK_USE_PLATFORM_XLIB_KHR) || \
-     defined(VK_USE_PLATFORM_METAL_EXT)
- #define LVP_USE_WSI_PLATFORM
- #endif
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -115,6 +115,16 @@
+    llvm::InitializeNativeTargetAsmPrinter();
+ 
+    llvm::InitializeNativeTargetDisassembler();
++#if defined(__ANDROID__)
++   /* libLLVM is cross-compiled, so its "native" target is the build host
++    * (x86_64) and the calls above are no-ops here.  Register whatever target
++    * was actually built instead; the module triple is fixed up in
++    * lp_build_create_jit_compiler_for_module(). */
++   llvm::InitializeAllTargetInfos();
++   llvm::InitializeAllTargets();
++   llvm::InitializeAllTargetMCs();
++   llvm::InitializeAllAsmPrinters();
++#endif
+ #if MESA_DEBUG
+    {
+       char *env_llc_options = os_get_option_dup("GALLIVM_LLC_OPTIONS");
+@@ -482,6 +492,17 @@
+    using namespace llvm;
+ 
+    std::string Error;
++#if defined(__ANDROID__)
++   /* libLLVM's default triple is the cross-build host's (x86_64); point the
++    * module at the device we are actually running on. */
++#  if defined(__aarch64__)
++   unwrap(M)->setTargetTriple("aarch64-unknown-linux-gnu");
++#  elif defined(__arm__)
++   unwrap(M)->setTargetTriple("armv7-unknown-linux-gnueabihf");
++#  else
++#    error "unsupported Android architecture"
++#  endif
++#endif
+    EngineBuilder builder(std::unique_ptr<Module>(unwrap(M)));
+ 
+    /**
+@@ -630,7 +651,7 @@
+ 
+    JIT = builder.create();
+ 
+-   if (cache_out) {
++   if (JIT && cache_out) {
+       LPObjectCache *objcache = new LPObjectCache(cache_out);
+       JIT->setObjectCache(objcache);
+       cache_out->jit_obj_cache = (void *)objcache;
